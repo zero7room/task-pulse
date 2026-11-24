@@ -1,0 +1,57 @@
+import Foundation
+import TaskPulseCore
+
+// Substitute only the OS lock inventory. Exercise Collector, its real reader,
+// 14-day catalog and the real DaemonClient against a private home.
+struct LockScanner {
+    static var held: [String: LockOwner] = [:]
+    static var terminals: [TerminalClient] = []
+    init(home: URL) {}
+    var clients: [TerminalClient] { Self.terminals }
+    func owners() -> [String: LockOwner] { Self.held }
+    static func facts(pid: pid_t) -> HostFacts? { nil }
+}
+
+@main enum Check {
+    static func main() throws {
+        let fm = FileManager.default
+        let root = URL(fileURLWithPath: fm.currentDirectoryPath)
+        let home = root.appendingPathComponent(".build/collector-check-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: home) }
+        let today = Date()
+        let date = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: today)
+        let day = String(format: "%04d/%02d/%02d", date.year!, date.month!, date.day!)
+        let sessions = home.appendingPathComponent("sessions")
+        for folder in ["2001/03/04", day] {
+            try fm.createDirectory(at: sessions.appendingPathComponent(folder), withIntermediateDirectories: true)
+        }
+        let active = try String(contentsOf: root.appendingPathComponent("Fixtures/exec.jsonl"), encoding: .utf8)
+        let id = "bbbbbbbb-0000-4000-8000-000000000002"
+        let open = sessions.appendingPathComponent("2001/03/04/rollout-\(id)_part.jsonl")
+        let wrong = sessions.appendingPathComponent("2001/03/04/rollout-other_\(id).jsonl")
+        let recent = sessions.appendingPathComponent("\(day)/rollout-\(id).jsonl")
+        try active.write(to: open, atomically: true, encoding: .utf8)
+        try active.replacingOccurrences(of: id, with: "other").write(to: wrong, atomically: true, encoding: .utf8)
+        try active.replacingOccurrences(of: "summer", with: "fallback").write(to: recent, atomically: true, encoding: .utf8)
+        let collector = Collector(environment: ["TASKPULSE_CODEX_HOME": home.path, "TASKPULSE_CLAUDE_HOME": home.path, "TASKPULSE_DAEMON_SOCK": home.appendingPathComponent("missing.sock").path])
+        let temp = LockOwner(pid: 7, executable: "/bin/codex", arguments: ["-c", "a=b"])
+        func collect(_ urls: [URL], _ args: [String] = ["exec"]) -> Snapshot {
+            LockScanner.held = [id: LockOwner(pid: 8, executable: "/bin/codex", arguments: args, openRollouts: urls), "temp": temp]
+            return collector.collect()
+        }
+        var s = collect([wrong, open])
+        precondition(s.count == 1 && s.tasks.first?.turnId == "summer" && s.daemon == "未使用")
+        print("PASS 持锁进程打开的旧分段优先于最近目录的同 id 更新文件，首行 id 错配不计")
+        s = collect([wrong])
+        precondition(s.tasks.first?.turnId == "fallback")
+        print("PASS 打开的候选首行不匹配时回退到目录候选")
+        s = collect([])
+        precondition(s.count == 1 && s.tasks.first?.turnId == "fallback")
+        print("PASS 仅有锁的临时线程不计；有记录的线程仍能通过目录回退")
+        try active.replacingOccurrences(of: #""source":"exec""#, with: #""source":"cli""#)
+            .write(to: open, atomically: true, encoding: .utf8)
+        s = collect([open], ["app-server"])
+        precondition(s.daemon == "不可读" && s.approvalNotes == ["终端审批状态不可读"] && s.count == 1)
+        print("PASS 存在守护进程持锁且连接失败仍计数并提示")
+    }
+}

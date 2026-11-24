@@ -1,0 +1,100 @@
+import Foundation
+
+struct MetadataLine: Decodable {
+    let type: String
+    let payload: ThreadMetadata
+}
+
+struct RolloutRecord: Decodable {
+    let event: RolloutEvent
+    let timestamp: TimeInterval?
+    let turnID: String?
+
+    private enum Key: String, CodingKey { case timestamp, payload, turn_id }
+
+    init(from decoder: Decoder) throws {
+        event = try RolloutEvent(from: decoder)
+        let fields = try decoder.container(keyedBy: Key.self)
+        let payload = try? fields.nestedContainer(keyedBy: Key.self, forKey: .payload)
+        turnID = try payload?.decodeIfPresent(String.self, forKey: .turn_id)
+        if let text = try? fields.decode(String.self, forKey: .timestamp) {
+            let format = Date.ISO8601FormatStyle(includingFractionalSeconds: text.contains("."))
+            timestamp = try? format.parse(text).timeIntervalSince1970
+        } else {
+            timestamp = try? fields.decode(Double.self, forKey: .timestamp)
+        }
+    }
+}
+
+enum RolloutEvent: Decodable {
+    case start(String, TimeInterval), end(String)
+    case user(String, canonical: Bool), comment(String)
+    case call(ToolCall), output(String), ignored
+
+    private enum Key: String, CodingKey {
+        case type, payload, turn_id, started_at, message, item, role, phase, content, text
+        case name, input, arguments, call_id
+    }
+    private typealias Fields = KeyedDecodingContainer<Key>
+
+    init(from decoder: Decoder) throws {
+        let envelope = try decoder.container(keyedBy: Key.self)
+        let kind = try envelope.decode(String.self, forKey: .type)
+        guard kind == "event_msg" || kind == "response_item" else { self = .ignored; return }
+        let fields = try envelope.nestedContainer(keyedBy: Key.self, forKey: .payload)
+        let type = try fields.decode(String.self, forKey: .type)
+        switch (kind, type) {
+        case ("event_msg", "task_started"):
+            guard let turn = try fields.decodeIfPresent(String.self, forKey: .turn_id) else { self = .ignored; return }
+            self = .start(turn, try fields.decode(Double.self, forKey: .started_at))
+        case ("event_msg", "task_complete"), ("event_msg", "turn_aborted"):
+            guard let turn = try fields.decodeIfPresent(String.self, forKey: .turn_id) else { self = .ignored; return }
+            self = .end(turn)
+        case ("event_msg", "user_message"):
+            self = .user(try fields.decode(String.self, forKey: .message), canonical: true)
+        case ("event_msg", "agent_message"):
+            self = try Self.commentary(fields, textKey: .message)
+        case ("event_msg", "item_completed"):
+            let item = try fields.nestedContainer(keyedBy: Key.self, forKey: .item)
+            switch try item.decode(String.self, forKey: .type) {
+            case "UserMessage": self = .user(try Self.content(item), canonical: true)
+            case "AgentMessage": self = try Self.commentary(item)
+            default: self = .ignored
+            }
+        case ("response_item", "message"):
+            switch try fields.decode(String.self, forKey: .role) {
+            case "user": self = .user(try Self.content(fields), canonical: false)
+            case "assistant": self = try Self.commentary(fields)
+            default: self = .ignored
+            }
+        case ("response_item", "function_call"), ("response_item", "custom_tool_call"):
+            let id = try fields.decode(String.self, forKey: .call_id)
+            let name = try fields.decode(String.self, forKey: .name)
+            let input = try fields.decodeIfPresent(String.self, forKey: type == "function_call" ? .arguments : .input)
+            self = .call(ToolCall(id: id, name: name, input: input ?? ""))
+        case ("response_item", "function_call_output"), ("response_item", "custom_tool_call_output"):
+            self = .output(try fields.decode(String.self, forKey: .call_id))
+        default:
+            self = .ignored
+        }
+    }
+
+    private static func content(_ fields: Fields, allParts: Bool = false) throws -> String {
+        var texts = [String]()
+        var parts = try fields.nestedUnkeyedContainer(forKey: .content)
+        while !parts.isAtEnd {
+            let item = try parts.nestedContainer(keyedBy: Key.self)
+            if let text = try item.decodeIfPresent(String.self, forKey: .text), !text.isEmpty {
+                if !allParts { return text }
+                texts.append(text)
+            }
+        }
+        return texts.joined(separator: "\n")
+    }
+
+    private static func commentary(_ fields: Fields, textKey: Key? = nil) throws -> Self {
+        guard try fields.decodeIfPresent(String.self, forKey: .phase) == "commentary" else { return .ignored }
+        let text = try textKey.map { try fields.decode(String.self, forKey: $0) } ?? content(fields, allParts: true)
+        return .comment(text)
+    }
+}

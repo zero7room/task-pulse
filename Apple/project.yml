@@ -1,0 +1,86 @@
+# XcodeGen spec for the iPhone and Apple Watch apps. Run `xcodegen` in this folder.
+# Not yet generated or compiled on a machine with Xcode; see README.md.
+name: TaskPulseMobile
+options:
+  bundleIdPrefix: local.taskpulse
+  deploymentTarget:
+    iOS: "17.0"
+    watchOS: "10.0"
+  developmentLanguage: zh-Hans
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    # Fill in your team, or pick it in Xcode under Signing & Capabilities.
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+packages:
+  TaskPulseKit:
+    path: TaskPulseKit
+targets:
+  TaskPulse:
+    type: application
+    platform: iOS
+    sources:
+      - TaskPulseiOS
+      - Shared
+    dependencies:
+      - package: TaskPulseKit
+      - target: TaskPulseWatch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.taskpulse.ios
+        PRODUCT_NAME: TaskPulse
+        TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: TaskPulseiOS/Info.plist
+      properties:
+        CFBundleDisplayName: TaskPulse
+        CFBundleDevelopmentRegion: zh_CN
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIUserInterfaceStyle: Dark
+        NSLocalNetworkUsageDescription: TaskPulse 需要访问本地网络，才能找到同一 Wi-Fi 下运行 TaskPulse 的 Mac 并读取任务状态。
+        NSBonjourServices:
+          - _taskpulse._tcp
+        NSAppTransportSecurity:
+          # The Mac serves plain HTTP on the LAN; pairing tokens guard it. See README.
+          NSAllowsLocalNetworking: true
+  TaskPulseWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - TaskPulseWatch
+      - Shared
+    dependencies:
+      - package: TaskPulseKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.taskpulse.ios.watchkitapp
+        PRODUCT_NAME: TaskPulse
+    info:
+      path: TaskPulseWatch/Info.plist
+      properties:
+        CFBundleDisplayName: TaskPulse
+        CFBundleDevelopmentRegion: zh_CN
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: local.taskpulse.ios
+        # Runs without the phone app open; data still comes from the phone or the Mac.
+        WKRunsIndependentlyOfCompanionApp: true
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+schemes:
+  TaskPulse:
+    build:
+      targets:
+        TaskPulse: all
+        TaskPulseWatch: all
+    run:
+      config: Debug
+  TaskPulseWatch:
+    build:
+      targets:
+        TaskPulseWatch: all
+    run:
+      config: Debug

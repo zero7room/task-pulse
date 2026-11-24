@@ -1,0 +1,80 @@
+import Foundation
+
+public struct ThreadMetadata: Decodable {
+    public let id: String
+    public let cwd: String
+    let threadSource: String?
+    let isSubagent: Bool
+    let isExec: Bool
+
+    enum CodingKeys: String, CodingKey { case id, cwd, threadSource = "thread_source", source }
+    enum SourceKey: String, CodingKey { case subagent }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(String.self, forKey: .id)
+        cwd = try fields.decode(String.self, forKey: .cwd)
+        threadSource = try fields.decodeIfPresent(String.self, forKey: .threadSource)
+        let source = try? fields.nestedContainer(keyedBy: SourceKey.self, forKey: .source)
+        isSubagent = source?.contains(.subagent) == true
+        isExec = (try? fields.decode(String.self, forKey: .source)) == "exec"
+    }
+
+    public var isIncluded: Bool {
+        !isSubagent && ["user", "automation", "agent_created_thread", "voice_chat"].contains(threadSource)
+    }
+}
+
+public struct Turn {
+    public let id: String
+    public let startedAt: TimeInterval
+    public fileprivate(set) var lastEventAt: TimeInterval
+    var userTitle: String?
+    var messageFallback: String?
+    var commentary: String?
+    var calls: [ToolCall] = []
+
+    var waitingForInput: Bool { calls.contains { $0.waitsForInput } }
+    func activity(waiting: Bool, approval: Bool) -> String {
+        let running = calls.last { $0.command != nil }
+        if waiting {
+            if let command = running?.command, approval, !waitingForInput { return "等你确认：运行 \(command)" }
+            return "等你确认"
+        }
+        if let running, let command = running.command {
+            return "\(running.isTestCommand ? "正在运行测试" : "正在执行")：\(command)"
+        }
+        return calls.last?.label ?? commentary ?? "进行中"
+    }
+}
+
+public struct ThreadState {
+    public let meta: ThreadMetadata
+    public private(set) var turn: Turn?
+
+    mutating func consume(_ record: RolloutRecord, modifiedAt: TimeInterval) {
+        let time = record.timestamp ?? modifiedAt
+        if case let .start(id, startedAt) = record.event, turn?.id != id {
+            turn = Turn(id: id, startedAt: startedAt, lastEventAt: time)
+        }
+        guard let current = turn, record.turnID == nil || record.turnID == current.id else { return }
+        turn?.lastEventAt = time
+        switch record.event {
+        case let .end(id):
+            if turn?.id == id { turn = nil }
+        case let .user(text, canonical):
+            guard let title = text.taskTitle.nonempty else { return }
+            if canonical && current.userTitle == nil { turn?.userTitle = title }
+            if !canonical && current.messageFallback == nil { turn?.messageFallback = title }
+        case let .comment(text):
+            if let line = text.commentarySentence { turn?.commentary = line }
+        case let .call(call):
+            turn?.calls.removeAll { $0.id == call.id }
+            turn?.calls.append(call)
+        case let .output(id):
+            turn?.calls.removeAll { $0.id == id }
+        case .start, .ignored:
+            break
+        }
+    }
+}

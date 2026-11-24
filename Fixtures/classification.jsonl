@@ -1,0 +1,6 @@
+{"type":"session_meta","payload":{"id":"helper","cwd":"/work/花园","thread_source":"subagent","source":"cli"}}
+{"type":"session_meta","payload":{"id":"nested","cwd":"/work/花园","thread_source":"user","source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent"}}}}}
+{"type":"session_meta","payload":{"id":"review","cwd":"/work/花园","thread_source":"guardian_review","source":"cli"}}
+{"type":"session_meta","payload":{"id":"created","cwd":"/work/花园","thread_source":"agent_created_thread","source":"cli"}}
+{"type":"session_meta","payload":{"id":"voice","cwd":"/work/花园","thread_source":"voice_chat","source":"cli"}}
+{"type":"session_meta","payload":{"id":"unknown","cwd":"/work/花园","thread_source":"future_source","source":"cli"}}
