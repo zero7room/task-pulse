@@ -74,6 +74,7 @@
   此前 03:22 一次：指挥会话本轮已结束但有 3 个后台子代理，快照为「正在等待 3 个后台子代理」并计一项；auto-harness 为 `idle` 不计；另有一个真实 `claude -p` 运行显示为「Claude · 终端 · print」，起点一致。
 - 2026-11-22　探针会话对照（`CLAUDE_CONFIG_DIR=/tmp/ccprobe`，快照用 `TASKPULSE_CLAUDE_HOME=/tmp/ccprobe`）：交互会话弹 Bash 权限框时快照为「等你确认：工具权限」、`waiting=true`；批准后变 `idle` 并移除；同时跑一个 `claude -p` 执行 `sleep 12`，两行并存且起点与真值一致；`SIGKILL` 掉 `-p` 进程后记录仍为 `busy`，快照不计数并列入异常中断；伪造一条 pid 指向存活的非 Claude 进程、`procStart` 不符的记录，同样不计数。
 - 2026-11-25　Claude 行的「N 分钟无新记录」满 60 分钟后写成「X 小时 Y 分钟无新记录」，与 Codex 共用 `durationText(minutes:)`，新增检查「Claude 静默超过一小时按「小时 分钟」注明」。
+- 2026-11-25　`PerfChecks.swift` 新增 50 MB 会话记录冷启动检查（与 001 同一函数 `checkColdStartPerf`，Claude 部分 4 项）：提问靠近尾部（前一轮提问与 ai-title、custom-title 也在尾部附近）时读取上限 8 MiB，提问靠近开头时上限 104 MiB，均通过 `ClaudeTranscriptReader.bytesRead` 断言，并断言识别出最后的提问（turn id 与提问首行）和标题；耗时阈值暂定尾部 2 秒、开头 20 秒；合成文件在 `.build` 临时目录，用 `defer` 删除。**未运行**：本单执行环境的 shell 无法启动（退出码 126），make check 与 make lint 未跑，通过项数、实测字节数和耗时均未取得；按读取块大小推算，尾部约 7.1 MiB、开头约 101 MiB。复跑后按「INFO Claude 50 MB 冷启动…」一行的实测值收紧耗时阈值并补记。
 
 ## 已知不足
 
@@ -81,3 +82,4 @@
 - `shell` 状态（只剩后台 Bash）不计数。若后台命令是 Claude 正在等的构建或测试，它要等命令结束、Claude 被唤醒开新一轮后才重新计入。
 - 桌面端、VS Code、`bg` 后台会话和 Agent SDK 的来源映射按 Claude Code 自己的分类写出，本机没有这些会话，未实测。
 - 冷启动遇到很长的单轮对话（数十 MB）时首次读取会到 100 ms 量级，之后只读增量。
+- 冷启动找标题时，记录里没有 `custom-title`（多数会话如此）就会从本轮起点一直倒查到文件开头，即使本轮靠近尾部，也要读完整个前部。50 MB 冷启动检查的尾部布局特意在尾部附近放了两种标题，所以 8 MiB 上限不覆盖这种情况。
