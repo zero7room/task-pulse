@@ -1,5 +1,12 @@
 import Foundation
 
+/// The single place that words a duration. `minutes` is already rounded down by the caller.
+public func durationText(minutes: Int) -> String {
+    if minutes < 60 { return "\(minutes) 分钟" }
+    let hours = minutes / 60, rest = minutes % 60
+    return rest == 0 ? "\(hours) 小时" : "\(hours) 小时 \(rest) 分钟"
+}
+
 extension String {
     var taskTitle: String {
         let text = trimmingCharacters(in: .whitespacesAndNewlines)

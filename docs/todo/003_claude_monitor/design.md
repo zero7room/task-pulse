@@ -73,6 +73,7 @@
 
   此前 03:22 一次：指挥会话本轮已结束但有 3 个后台子代理，快照为「正在等待 3 个后台子代理」并计一项；auto-harness 为 `idle` 不计；另有一个真实 `claude -p` 运行显示为「Claude · 终端 · print」，起点一致。
 - 2026-11-22　探针会话对照（`CLAUDE_CONFIG_DIR=/tmp/ccprobe`，快照用 `TASKPULSE_CLAUDE_HOME=/tmp/ccprobe`）：交互会话弹 Bash 权限框时快照为「等你确认：工具权限」、`waiting=true`；批准后变 `idle` 并移除；同时跑一个 `claude -p` 执行 `sleep 12`，两行并存且起点与真值一致；`SIGKILL` 掉 `-p` 进程后记录仍为 `busy`，快照不计数并列入异常中断；伪造一条 pid 指向存活的非 Claude 进程、`procStart` 不符的记录，同样不计数。
+- 2026-11-25　Claude 行的「N 分钟无新记录」满 60 分钟后写成「X 小时 Y 分钟无新记录」，与 Codex 共用 `durationText(minutes:)`，新增检查「Claude 静默超过一小时按「小时 分钟」注明」。
 
 ## 已知不足
 

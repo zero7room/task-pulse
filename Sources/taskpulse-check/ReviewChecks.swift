@@ -52,6 +52,9 @@ func checkQuietTurns(_ dir: URL) throws {
     check("119.999 秒没有静默提示", try row(at: 240.124).activity == "正在核对。")
     check("恰好 120 秒追加提示且继续计数", try row(at: 240.125).activity == "正在核对。 · 2 分钟无新记录")
     check("分钟向下取整", try row(at: 359.99).activity.hasSuffix(" · 3 分钟无新记录"))
+    check("Codex 静默满一小时按小时显示，零分钟省略", try row(at: 3720.125).activity == "正在核对。 · 1 小时无新记录"
+          && row(at: 7620.124).activity == "正在核对。 · 2 小时 4 分钟无新记录"
+          && row(at: 7620.125).activity == "正在核对。 · 2 小时 5 分钟无新记录")
     check("等待状态抑制静默提示", try row(at: 1000, waiting: true).activity == "等你确认")
     try record("agent_message", ["phase": "commentary", "message": "::a\n\n  ::b"], stamp: "1970-01-01T00:05:59Z")
     check("全是指令时保留上次过程说明，新记录清除静默提示", try row(at: 360).activity == "正在核对。")

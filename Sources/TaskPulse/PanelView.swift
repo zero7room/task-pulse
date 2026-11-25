@@ -213,7 +213,7 @@ struct PanelView: View {
     }
 
     private func ago(_ seconds: TimeInterval) -> String {
-        seconds < 60 ? "刚刚" : "\(Int(seconds / 60)) 分钟前"
+        seconds < 60 ? "刚刚" : "\(durationText(minutes: Int(seconds / 60)))前"
     }
 
     // MARK: Footer

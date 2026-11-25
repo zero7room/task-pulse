@@ -133,7 +133,7 @@ public struct TaskSummary {
             let waiting = turn.waitingForInput || approval || (terminalStatus && daemon.userInput.contains(id))
             var activity = turn.activity(waiting: waiting, approval: approval)
             let quiet = now - turn.lastEventAt
-            if !waiting, quiet >= 120 { activity += " · \(Int(quiet / 60)) 分钟无新记录" }
+            if !waiting, quiet >= 120 { activity += " · \(durationText(minutes: Int(quiet / 60)))无新记录" }
             tasks.append(TaskRow(threadId: id, turnId: turn.id, title: title, hosting: hosting, source: hosting.source,
                                  approvalReadable: terminalStatus || hosting == .exec, lastEventAt: turn.lastEventAt,
                                  cwd: state.meta.cwd, activity: activity, waiting: waiting, startedAt: turn.startedAt,

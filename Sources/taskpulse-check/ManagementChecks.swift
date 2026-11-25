@@ -24,7 +24,11 @@ func checkManagement() {
           && reasons(row(.daemon, waiting: true), now: 1600) == ["等你确认已 10 分钟"])
     check("不在等待且满 30 分钟无新记录才提示", reasons(row(.client), now: 2799).isEmpty
           && reasons(row(.client), now: 2800) == ["30 分钟没有新记录"])
-    check("等待中的任务不按无新记录提示", reasons(row(.daemon, waiting: true), now: 5000) == ["等你确认已 66 分钟"])
+    check("等待中的任务不按无新记录提示", reasons(row(.daemon, waiting: true), now: 5000) == ["等你确认已 1 小时 6 分钟"])
+    check("时长文字：59、60、66、120、125 分钟依次为「59 分钟」「1 小时」「1 小时 6 分钟」「2 小时」「2 小时 5 分钟」",
+          [59, 60, 66, 120, 125].map { durationText(minutes: $0) } == ["59 分钟", "1 小时", "1 小时 6 分钟", "2 小时", "2 小时 5 分钟"])
+    check("无新记录满一小时的孤岛原因按小时显示", reasons(row(.client), now: 4600) == ["1 小时没有新记录"]
+          && reasons(row(.client), now: 4959) == ["1 小时 5 分钟没有新记录"])
     let adopted = HostFacts(startedAt: 800, parentPID: 1, hasTerminal: false)
     check("exec 父进程为 launchd 时提示启动方已退出",
           reasons(row(.exec), adopted).first?.hasPrefix("启动它的终端或程序已退出") == true)

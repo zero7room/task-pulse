@@ -117,6 +117,7 @@ func checkClaude(_ dir: URL) throws {
     check("Claude 通知开启新一轮，从新起点计时", row?.startedAt == 1100 && row?.turnId == "1/3" && row?.elapsedSeconds == 30)
     check("Claude 非人工输入不作标题，回退到目录与短 id", row?.title == "花园 x · c1aude00")
     check("Claude 两分钟无新记录时注明", rows([record("busy")], now: 1225).tasks.first?.activity == "进行中 · 2 分钟无新记录")
+    check("Claude 静默超过一小时按「小时 分钟」注明", rows([record("busy")], now: 5100).tasks.first?.activity == "进行中 · 1 小时 6 分钟无新记录")
 
     // Title order: custom title, user-set name, AI title, prompt.
     try add([try line(["type": "ai-title", "aiTitle": "花园巡检", "sessionId": session])])

@@ -109,9 +109,9 @@ public struct TaskManagement {
         }
         let quiet = now - row.lastEventAt
         if row.waiting, quiet >= waitingLimit {
-            reasons.append("等你确认已 \(Int(quiet / 60)) 分钟")
+            reasons.append("等你确认已 \(durationText(minutes: Int(quiet / 60)))")
         } else if !row.waiting, quiet >= quietLimit {
-            reasons.append("\(Int(quiet / 60)) 分钟没有新记录")
+            reasons.append("\(durationText(minutes: Int(quiet / 60)))没有新记录")
         }
         return reasons
     }

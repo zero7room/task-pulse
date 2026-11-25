@@ -456,7 +456,7 @@ public struct ClaudeSummary {
             } else {
                 activity = turn?.tools.last?.activity ?? turn?.commentary ?? "进行中"
                 let quiet = now - lastEventAt
-                if turn != nil, quiet >= 120 { activity += " · \(Int(quiet / 60)) 分钟无新记录" }
+                if turn != nil, quiet >= 120 { activity += " · \(durationText(minutes: Int(quiet / 60)))无新记录" }
             }
             let surface = record.surface
             var row = TaskRow(threadId: record.sessionId, turnId: turnID, title: title, hosting: surface.hosting,
