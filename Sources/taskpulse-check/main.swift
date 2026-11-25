@@ -289,6 +289,7 @@ do {
     if CommandLine.arguments.contains("--bonjour") { try MainActor.assumeIsolated { try checkBonjour() } }
     try checkReadme()
     try checkPerf(scratch)
+    try checkColdStartPerf(scratch)
 } catch { print("FAIL 读取合成夹具（\(error)）"); failed += 1 }
 print("合计 \(passed) PASS，\(failed) FAIL")
 exit(failed == 0 ? 0 : 1)
