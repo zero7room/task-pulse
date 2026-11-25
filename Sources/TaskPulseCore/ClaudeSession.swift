@@ -330,6 +330,9 @@ public struct ClaudeTranscriptReader {
     private var stamp: FileStamp?
     private var cursor = LineCursor()
     public var offset: UInt64 { cursor.offset }
+    /// Cumulative bytes read from transcripts by this reader, cold-start scans included.
+    /// Survives the internal reset on file replacement; read-only metering.
+    public private(set) var bytesRead: UInt64 = 0
     public init() {}
 
     public mutating func update(from url: URL) throws {
@@ -338,17 +341,22 @@ public struct ClaudeTranscriptReader {
         let current = try FileStamp(file)
         let end = try file.seekToEnd()
         if stamp != current || end < cursor.offset {
+            let total = bytesRead
             self = ClaudeTranscriptReader()
+            bytesRead = total
             stamp = current
-            cursor.offset = try Self.replayOffset(file, through: end)
+            let replay = try Self.replayOffset(file, through: end, meter: &bytesRead)
+            cursor.offset = replay
             // Titles are re-appended now and then, possibly before the replayed turn.
             for marker in Self.titleMarkers {
-                if let line = try Self.lastLine(marker, in: file, before: cursor.offset) {
+                if let line = try Self.lastLine(marker, in: file, before: replay, meter: &bytesRead) {
                     transcript.consume(line, modifiedAt: current.modifiedAt)
                 }
             }
         }
         let decoder = JSONDecoder()
+        let before = cursor.bytesRead
+        defer { bytesRead += cursor.bytesRead - before }
         try cursor.read(file, through: end) { data in
             if Self.skippedPrefixes.contains(where: { data.starts(with: $0) }) { return }
             if let line = try? decoder.decode(ClaudeLine.self, from: data) {
@@ -359,13 +367,15 @@ public struct ClaudeTranscriptReader {
 
     private static let titleMarkers = [Data(#"{"type":"ai-title""#.utf8), Data(#"{"type":"custom-title""#.utf8)]
 
-    private static func lastLine(_ marker: Data, in file: FileHandle, before end: UInt64) throws -> ClaudeLine? {
+    private static func lastLine(_ marker: Data, in file: FileHandle, before end: UInt64,
+                                 meter: inout UInt64) throws -> ClaudeLine? {
         var before = end
-        while let hit = try RolloutReader.lastOffset(of: marker, in: file, from: 0, before: before) {
+        while let hit = try RolloutReader.lastOffset(of: marker, in: file, from: 0, before: before, meter: &meter) {
             try file.seek(toOffset: hit == 0 ? 0 : hit - 1)
             let previous = hit == 0 ? nil : try file.read(upToCount: 1)
+            meter += UInt64(previous?.count ?? 0)
             let atLineStart = hit == 0 || previous == newline
-            if atLineStart, let data = try RolloutReader.readLine(file, from: hit, through: end),
+            if atLineStart, let data = try RolloutReader.readLine(file, from: hit, through: end, meter: &meter),
                let line = try? JSONDecoder().decode(ClaudeLine.self, from: data) {
                 return line
             }
@@ -374,16 +384,17 @@ public struct ClaudeTranscriptReader {
         return nil
     }
 
-    private static func replayOffset(_ file: FileHandle, through end: UInt64) throws -> UInt64 {
-        guard let lastLF = try RolloutReader.lastOffset(of: newline, in: file, from: 0, before: end) else { return 0 }
+    private static func replayOffset(_ file: FileHandle, through end: UInt64, meter: inout UInt64) throws -> UInt64 {
+        guard let lastLF = try RolloutReader.lastOffset(of: newline, in: file, from: 0, before: end,
+                                                        meter: &meter) else { return 0 }
         var before = lastLF
         let decoder = JSONDecoder()
         // Several records of one turn can carry the same position; replay from the earliest of them.
         var found: (offset: UInt64, position: ClaudeLine.Position)?
-        while let hit = try RolloutReader.lastOffset(of: startMarker, in: file, from: 0, before: before) {
-            let previousLF = try RolloutReader.lastOffset(of: newline, in: file, from: 0, before: hit)
+        while let hit = try RolloutReader.lastOffset(of: startMarker, in: file, from: 0, before: before, meter: &meter) {
+            let previousLF = try RolloutReader.lastOffset(of: newline, in: file, from: 0, before: hit, meter: &meter)
             let lineStart = previousLF.map { $0 + 1 } ?? 0
-            if let data = try RolloutReader.readLine(file, from: lineStart, through: lastLF + 1),
+            if let data = try RolloutReader.readLine(file, from: lineStart, through: lastLF + 1, meter: &meter),
                let line = try? decoder.decode(ClaudeLine.self, from: data),
                line.type == "user", let position = line.turnPosition, !line.isSidechain {
                 if let found, found.position != position { break }
