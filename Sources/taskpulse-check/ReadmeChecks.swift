@@ -1,0 +1,64 @@
+import Foundation
+
+/// README sections that describe shipped, user-visible behavior. The README is read from the
+/// repository (next to Fixtures/), never from the user's home directory.
+func checkReadme() throws {
+    let url = fixtures.deletingLastPathComponent().appendingPathComponent("README.md")
+    let text = try String(contentsOf: url, encoding: .utf8)
+
+    /// Body of a heading up to the next heading of the same or higher level; empty when missing.
+    func section(_ heading: String) -> String {
+        let lines = text.components(separatedBy: "\n")
+        guard let start = lines.firstIndex(of: heading) else { return "" }
+        let level = heading.prefix { $0 == "#" }.count
+        var body = [String]()
+        for line in lines[(start + 1)...] {
+            let hashes = line.prefix { $0 == "#" }.count
+            if hashes > 0, hashes <= level, line.dropFirst(hashes).hasPrefix(" ") { break }
+            body.append(line)
+        }
+        return body.joined(separator: "\n")
+    }
+    func has(_ body: String, _ words: [String]) -> Bool {
+        !body.isEmpty && words.allSatisfy { body.contains($0) }
+    }
+
+    let counting = section("## 计数口径")
+    let codex = section("### Codex")
+    let claude = section("### Claude Code")
+    check("README 计数口径分 Codex 与 Claude Code 两节，各写计入与不计入",
+          has(counting, ["### Codex", "### Claude Code"])
+          && has(codex, ["计入", "不计入", "子代理", "临时对话", "异常中断", "10 分钟"])
+          && has(claude, ["计入", "不计入", "~/.claude/sessions", "claude -p", "空闲"]))
+    check("README 写明桌面端接手的残留轮次目前仍计入数字，并可在面板看到原因",
+          has(codex, ["桌面端接手的残留轮次", "仍计入数字",
+                      "本轮由已退出的进程发起，现在的进程只是重新打开了对话，本轮实际已停止"]))
+
+    let waiting = section("## 等待与读不到时的显示")
+    check("README 说明等你确认、2 分钟与 30 分钟无新记录的提示",
+          has(waiting, ["等你确认", "举手图标", "2 分钟", "无新记录", "30 分钟", "没有新记录"]))
+    check("README 列出读不到审批或会话记录时的显示文案",
+          has(waiting, ["客户端任务的命令审批无法读取", "带 -c 启动的终端任务审批无法读取", "终端审批状态不可读",
+                        "此任务的命令审批状态无法读取", "读不到会话记录", "「?」", "Claude 会话状态不可读"]))
+
+    let orphans = section("## 孤岛原因")
+    check("README 逐条解释孤岛原因并说明在面板中怎么查看",
+          has(orphans, ["本轮由已退出的进程发起", "启动它的终端或程序已退出，进程已被系统收养（父进程为 launchd）",
+                        "交互式终端已经没有控制终端，窗口可能已关闭",
+                        "没有找到这个目录的 Codex 终端，窗口已关闭，任务仍在后台守护进程里运行",
+                        "等你确认已 N 分钟", "N 分钟没有新记录", "可能被遗忘", "展开详情"]))
+
+    let control = section("## 中断与结束任务")
+    check("README 说明中断与结束的条件、二次确认和安全规则",
+          has(control, ["中断本轮", "结束进程", "二次确认", "⌘↩", "共享宿主", "本人进程", "当前用户",
+                        "PID 复用", "启动时间", "守护进程"]))
+
+    let lan = section("## 手机配对与局域网")
+    check("README 说明手机配对、重置配对和关闭局域网的方法",
+          has(lan, ["手机/手表配对码", "配对码", "重置", "吊销所有已配对设备",
+                    "defaults write local.taskpulse lanEnabled -bool false"]))
+
+    let log = section("## 操作日志")
+    check("README 写明操作日志的文件位置", has(log, ["~/Library/Logs/TaskPulse/actions.log", "refused"]))
+    check("README 不写费用和限额", !text.contains("费用") && !text.contains("限额"))
+}
