@@ -52,7 +52,15 @@ func checkSummary() throws {
     check("线程名取索引最后一条", both.tasks.map(\.title) == ["新花历", "温室检查"])
     let cleaned = summary.collect(states: states, owners: owners, daemon: online,
                                   titles: [a: " \t > ## - * 花期记录 \t ", b: "### " + String(repeating: "苗", count: 41)], now: 200)
-    check("索引标题清除嵌套标记和首尾空白，再按字符截短", cleaned.tasks.map(\.title) == ["花期记录", String(repeating: "苗", count: 40)])
+    check("索引标题清除嵌套标记和首尾空白，再按字符截短并加省略号", cleaned.tasks.map(\.title) == ["花期记录", String(repeating: "苗", count: 40) + "…"])
+    func indexTitle(_ raw: String) -> String? {
+        summary.collect(states: states, owners: owners, daemon: online, titles: [a: raw], now: 200).tasks.first?.title
+    }
+    let forty = String(repeating: "苗", count: 40)
+    check("恰好 40 个字符的标题原样返回，不加省略号", indexTitle(forty) == forty)
+    check("41 个字符的标题保留前 40 个字符并加「…」", indexTitle(forty + "芽") == forty + "…")
+    check("多行标题只取首行再截短", indexTitle(forty + "芽\n第二行") == forty + "…" && indexTitle("短标题\n" + forty + "芽") == "短标题")
+    check("带「# 」前缀的标题先去前缀再判断长度", indexTitle("# " + forty) == forty && indexTitle("## " + forty + "芽") == forty + "…")
     let emptyName = summary.collect(states: states, owners: owners, daemon: online, titles: [a: " > ### "], now: 200)
     check("纯标记线程名回退到用户消息", emptyName.tasks.first?.title == "核对春季花期")
     check("测试子进程不增加计数", both.count == 2 && both.tasks.last?.activity == "正在运行测试：make check")

@@ -12,7 +12,7 @@ extension String {
         let text = trimmingCharacters(in: .whitespacesAndNewlines)
         let firstLine = text.prefix { !$0.isNewline }
         let title = firstLine.drop { $0.isWhitespace || "#>-*".contains($0) }
-        return String(title.trimmingCharacters(in: .whitespaces).prefix(40))
+        return title.trimmingCharacters(in: .whitespaces).shortened(to: 40)
     }
 
     var singleLineActivity: String {

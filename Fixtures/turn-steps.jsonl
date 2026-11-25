@@ -20,7 +20,7 @@
 {"label":"同一轮中断即移出","activity":"","event":{"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"summer"}},"count":0}
 {"label":"新轮清空调用与说明并重新计时","activity":"进行中","event":{"type":"event_msg","payload":{"type":"task_started","turn_id":"autumn","started_at":190}},"startedAt":190,"elapsedSeconds":10}
 {"label":"前轮迟到的完成事件无效","activity":"进行中","event":{"type":"event_msg","payload":{"type":"task_complete","turn_id":"summer"}}}
-{"label":"本轮首条消息先去除标题标记和空白，再截四十字","activity":"进行中","event":{"type":"event_msg","payload":{"type":"user_message","message":"  > ### - *   花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花\n新的一行"}},"title":"花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花"}
+{"label":"本轮首条消息先去除标题标记和空白，再截四十字加省略号","activity":"进行中","event":{"type":"event_msg","payload":{"type":"user_message","message":"  > ### - *   花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花\n新的一行"}},"title":"花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花花…"}
 {"label":"过程说明合并换行、制表与连续空白，去成对反引号","activity":"检查 苗床 与 水量","event":{"type":"event_msg","payload":{"type":"agent_message","phase":"commentary","message":" \n检查\t`苗床`  与\n``水量``  "}}}
 {"label":"过程说明保留孤立反引号","activity":"修复 ` 的显示","event":{"type":"event_msg","payload":{"type":"agent_message","phase":"commentary","message":"修复 ` 的显示"}}}
 {"label":"跨行配对反引号只去标记","activity":"第一行 第二行","event":{"type":"event_msg","payload":{"type":"agent_message","phase":"commentary","message":"`第一行\n第二行`"}}}
