@@ -8,3 +8,4 @@
 | 002 | [iPhone 与 Apple Watch 在局域网内查看 Mac 上的任务](002_lan_companion/design.md) |
 | 003 | [同时监控本机 Claude Code 的任务](003_claude_monitor/design.md) |
 | 004 | [任务管理与孤岛治理](004_task_management/design.md) |
+| 005 | [面板信息层级](005_panel_hierarchy/design.md) |
