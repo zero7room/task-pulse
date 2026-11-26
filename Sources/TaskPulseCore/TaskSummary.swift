@@ -44,6 +44,10 @@ public struct TaskRow: Encodable, Identifiable, Equatable {
     public var orphanReasons: [String] = []
     /// Controls available for this task. Filled by 004.
     public var controls: [TaskControl] = []
+    /// Recent steps of the current turn, oldest first (007). Codex rows copy `Turn.steps`;
+    /// Claude rows keep the empty default, still written as `"steps": []`.
+    /// Local `--snapshot` JSON only: the LAN wire model does not carry it.
+    public var steps: [Step] = []
     public let threadId: String
     public let turnId: String
     public let title: String
@@ -86,7 +90,7 @@ public struct TaskRow: Encodable, Identifiable, Equatable {
             && lhs.cwd == rhs.cwd && lhs.activity == rhs.activity && lhs.waiting == rhs.waiting
             && lhs.startedAt == rhs.startedAt && lhs.lastEventAt == rhs.lastEventAt
             && lhs.agent == rhs.agent && lhs.pid == rhs.pid && lhs.orphanReasons == rhs.orphanReasons
-            && lhs.controls == rhs.controls
+            && lhs.controls == rhs.controls && lhs.steps == rhs.steps
     }
 }
 
@@ -137,10 +141,12 @@ public struct TaskSummary {
             var activity = turn.activity(waiting: waiting, approval: approval)
             let quiet = now - turn.lastEventAt
             if !waiting, quiet >= 120 { activity += " · \(durationText(minutes: Int(quiet / 60)))无新记录" }
-            tasks.append(TaskRow(threadId: id, turnId: turn.id, title: title, hosting: hosting, source: hosting.source,
-                                 approvalReadable: terminalStatus || hosting == .exec, lastEventAt: turn.lastEventAt,
-                                 cwd: state.meta.cwd, activity: activity, waiting: waiting, startedAt: turn.startedAt,
-                                 elapsedSeconds: max(0, Int((now - turn.startedAt).rounded(.down)))))
+            var row = TaskRow(threadId: id, turnId: turn.id, title: title, hosting: hosting, source: hosting.source,
+                              approvalReadable: terminalStatus || hosting == .exec, lastEventAt: turn.lastEventAt,
+                              cwd: state.meta.cwd, activity: activity, waiting: waiting, startedAt: turn.startedAt,
+                              elapsedSeconds: max(0, Int((now - turn.startedAt).rounded(.down))))
+            row.steps = turn.steps
+            tasks.append(row)
         }
         tasks.sort {
             if $0.waiting != $1.waiting { return $0.waiting }

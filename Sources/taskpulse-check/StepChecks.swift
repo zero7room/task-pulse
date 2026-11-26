@@ -1,5 +1,7 @@
 import Foundation
 import TaskPulseCore
+import TaskPulseKit
+import TaskPulseLAN
 
 // 007: the in-memory step buffer of the current Codex turn, driven through RolloutReader
 // with Fixtures/steps.jsonl copied into the scratch directory and records appended there.
@@ -119,4 +121,129 @@ func checkSteps(_ dir: URL) throws {
     check("本轮结束时缓冲区随轮次一并清空", reader.state?.turn == nil && steps().isEmpty)
     try add([start("thaw", at: 5004)])
     check("结束后再开新轮次从空缓冲区开始", reader.state?.turn?.id == "thaw" && steps().isEmpty)
+
+    // --snapshot JSON: fixtures go to temporary Codex and Claude homes that the env vars point at.
+    let fm = FileManager.default
+    let root = dir.appendingPathComponent("step-snapshot-\(UUID().uuidString)")
+    let saved = ["TASKPULSE_CODEX_HOME", "TASKPULSE_CLAUDE_HOME"].map { ($0, ProcessInfo.processInfo.environment[$0]) }
+    setenv("TASKPULSE_CODEX_HOME", root.appendingPathComponent("codex").path, 1)
+    setenv("TASKPULSE_CLAUDE_HOME", root.appendingPathComponent("claude").path, 1)
+    defer {
+        for (key, value) in saved {
+            if let value { setenv(key, value, 1) } else { unsetenv(key) }
+        }
+        try? fm.removeItem(at: root)
+    }
+    let environment = ProcessInfo.processInfo.environment
+    guard let codexHome = environment["TASKPULSE_CODEX_HOME"], let claudeHome = environment["TASKPULSE_CLAUDE_HOME"] else {
+        check("步骤快照检查的临时目录已设置", false)
+        return
+    }
+    let sessions = URL(fileURLWithPath: codexHome).appendingPathComponent("sessions/2026/11/26")
+    try fm.createDirectory(at: sessions, withIntermediateDirectories: true)
+    let rollout = sessions.appendingPathComponent("rollout-steps.jsonl")
+    try fm.copyItem(at: fixtures.appendingPathComponent("steps.jsonl"), to: rollout)
+    var codex = RolloutReader()
+    func addRollout(_ records: [[String: Any]]) throws {
+        var data = Data()
+        for record in records {
+            data.append(try JSONSerialization.data(withJSONObject: record))
+            data.append(10)
+        }
+        try append(data, to: rollout)
+        try codex.update(from: rollout)
+    }
+
+    // Claude: one running session whose transcript sits under the temporary Claude home.
+    let claudeID = "c1aude00-0000-4000-8000-000000000007"
+    let claudeCwd = "/示例/花园"
+    let project = URL(fileURLWithPath: claudeHome).appendingPathComponent("projects")
+        .appendingPathComponent(ClaudeSessionRecord.projectDirectoryName(claudeCwd))
+    try fm.createDirectory(at: project, withIntermediateDirectories: true)
+    let transcriptURL = project.appendingPathComponent("\(claudeID).jsonl")
+    let prompt: [String: Any] = ["type": "user", "timestamp": "2026-11-26T00:00:01.000Z", "isSidechain": false,
+                                 "sessionId": claudeID, "origin": ["kind": "human"], "promptSource": "typed",
+                                 "message": ["role": "user", "content": "巡检温室"],
+                                 "turnPosition": ["promptIndex": 1, "turnIndex": 1]]
+    try (JSONSerialization.data(withJSONObject: prompt) + [10]).write(to: transcriptURL)
+    var transcript = ClaudeTranscriptReader()
+    try transcript.update(from: transcriptURL)
+    let claudeRecord = ClaudeSessionRecord(pid: 4343, sessionId: claudeID, cwd: claudeCwd, startedAt: base,
+                                           procStart: nil, status: "busy", statusUpdatedAt: base + 1)
+
+    var summary = TaskSummary()
+    var claudeSummary = ClaudeSummary()
+    // Same encoder settings as `TaskPulse --snapshot` (Launcher).
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+    func snapshot() -> Snapshot {
+        guard let state = codex.state else {
+            return Snapshot(tasks: [], interrupted: [], sessionsReadable: true, daemon: "未使用", collectMs: 1)
+        }
+        let id = state.meta.id
+        let now = state.turn?.lastEventAt ?? base
+        let owner = LockOwner(pid: 110, executable: "/local/bin/codex", arguments: [])
+        let codexRows = summary.collect(states: [id: state], owners: [id: owner], daemon: DaemonStatus(connected: false),
+                                        titles: [:], now: now).tasks
+        let claudeRows = claudeSummary.collect([ClaudeSession(record: claudeRecord, alive: true,
+                                                              transcript: transcript.transcript)], now: now).tasks
+        return Snapshot(tasks: codexRows + claudeRows, interrupted: [], sessionsReadable: true, daemon: "未使用", collectMs: 1)
+    }
+    func json(_ snapshot: Snapshot) throws -> (text: String, tasks: [[String: Any]]) {
+        let data = try encoder.encode(snapshot)
+        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        return (String(decoding: data, as: UTF8.self), object?["tasks"] as? [[String: Any]] ?? [])
+    }
+    func row(_ tasks: [[String: Any]], _ agent: String) -> [String: Any]? { tasks.first { $0["agent"] as? String == agent } }
+
+    // Normal path, the fixture's turn plus a long command, an output over 4 KB and enough steps to wrap.
+    let commandMarker = "LONGCMD-ORIGINAL-TAIL"
+    let bigCommand = "echo " + String(repeating: "花", count: 400) + commandMarker
+    let outputMarker = "BIG-OUTPUT-HIDDEN-LINE"
+    let bigOutput = "第一行结果\n" + Array(repeating: outputMarker + String(repeating: "x", count: 40), count: 200)
+        .joined(separator: "\n")
+    try addRollout([call("big", bigCommand, at: 10), output("big", bigOutput, at: 11)]
+                   + (1...StepBuffer.capacity).map { comment("快照第 \($0) 步。", at: 20 + Double($0)) }
+                   + [call("tail", bigCommand, at: 40), output("tail", bigOutput, at: 41)])
+    let encoded = try json(snapshot())
+    let codexSteps: [[String: Any]] = row(encoded.tasks, "codex")?["steps"] as? [[String: Any]] ?? []
+    let times: [Double] = codexSteps.compactMap { $0["at"] as? Double }
+    let texts: [String] = codexSteps.compactMap { $0["text"] as? String }
+    let kinds: [StepKind] = codexSteps.compactMap { ($0["kind"] as? String).flatMap(StepKind.init(rawValue:)) }
+    let ordered = zip(times, times.dropFirst()).allSatisfy { $0 < $1 }
+    let expected: [String] = codex.state?.turn?.steps.map(\.text) ?? []
+    check("快照 JSON 的 Codex 行带 steps，按发生先后排列，条数不超过 StepBuffer.capacity",
+          codexSteps.count == StepBuffer.capacity && times.count == codexSteps.count && ordered
+          && times.last == base + 41 && texts == expected)
+    let onlyThreeKeys = codexSteps.allSatisfy { Set($0.keys) == ["kind", "at", "text"] }
+    check("快照中每条步骤只有 kind、at、text 三个键，text 不超过 Step.textLimit 个字符",
+          !codexSteps.isEmpty && onlyThreeKeys && texts.count == codexSteps.count && kinds.count == codexSteps.count
+          && texts.allSatisfy { $0.count <= Step.textLimit })
+    let resultShown = zip(kinds, texts).contains { $0.0 == .result && $0.1 == "第一行结果" }
+    check("超过 4 KB 的工具输出全文和超长命令原文不出现在快照 JSON 中",
+          bigOutput.utf8.count > 4096 && bigCommand.count > Step.textLimit
+          && !encoded.text.contains(outputMarker) && !encoded.text.contains(commandMarker) && resultShown)
+    let claudeSteps: [Any]? = row(encoded.tasks, "claude")?["steps"] as? [Any]
+    check("快照 JSON 的 Claude 行 steps 为空数组", claudeSteps?.isEmpty == true)
+
+    // Turn switch: the next snapshot carries only the new turn's steps, or none.
+    try addRollout([start("sprout", at: 50)])
+    let fresh = row(try json(snapshot()).tasks, "codex")?["steps"] as? [[String: Any]]
+    try addRollout([comment("新一轮的第一步。", at: 51)])
+    let next = row(try json(snapshot()).tasks, "codex")?["steps"] as? [[String: Any]]
+    let nextTexts: [String] = next?.compactMap { $0["text"] as? String } ?? []
+    let nextAt: Double? = next?.first?["at"] as? Double
+    check("新轮次开始后，下一轮快照只含新轮次的步骤或为空数组",
+          fresh?.isEmpty == true && nextTexts == ["新一轮的第一步。"] && nextAt == base + 51)
+
+    // LAN: WireSnapshot encoded the way LANServer answers /v1/snapshot carries no steps.
+    // The command and its result exist only as steps; the row's activity falls back to the commentary.
+    try addRollout([call("wire", "make wire-only-step", at: 52), output("wire", "WIRE-ONLY-RESULT\n", at: 53)])
+    let source = snapshot()
+    let local = try json(source).text
+    let wire = WireSnapshot(source, macName: "工作室", serverTime: base + 60, home: "/Users/me")
+    let body = String(decoding: HTTPResponse.json(200, wire).body, as: UTF8.self)
+    check("按 LANServer 的方式编码 WireSnapshot，结果中不含 steps 键和步骤文字",
+          local.contains("wire-only-step") && local.contains("WIRE-ONLY-RESULT") && body.contains("\"tasks\"")
+          && !body.contains("\"steps\"") && !body.contains("wire-only-step") && !body.contains("WIRE-ONLY-RESULT"))
 }

@@ -83,7 +83,8 @@ func checkClaudeSteps(_ dir: URL) throws {
     let snapshot = Snapshot(tasks: [row(now: 8)].compactMap { $0 }, interrupted: [], sessionsReadable: true,
                             daemon: "未使用", collectMs: 1)
     let encoded = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self)
-    check("Claude 步骤不进入快照 JSON", !encoded.contains("PASS") && !encoded.contains("steps") && !encoded.contains("Grep"))
+    check("Claude 步骤不进入快照 JSON：Claude 行固定输出空的 steps", !encoded.contains("PASS") && !encoded.contains("Grep")
+          && encoded.contains("\"steps\":[]") && encoded.components(separatedBy: "\"steps\"").count == 2)
 
     // A returned tool keeps its step; the activity moves on.
     try add([result("toolu_write", "ok", at: 10), result("toolu_grep", "a.swift:1", at: 11)])
