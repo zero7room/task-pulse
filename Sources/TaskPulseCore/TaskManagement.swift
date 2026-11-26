@@ -61,6 +61,15 @@ public struct TaskManagement {
     public static let waitingLimit: TimeInterval = 600
     /// Not waiting and no new record for this long is probably stuck or forgotten.
     public static let quietLimit: TimeInterval = 1800
+    /// A running turn reopened by another process (takeover, or a host started after the turn).
+    public static let reopenedReason = "本轮由已退出的进程发起，现在的进程只是重新打开了对话，本轮实际已停止"
+
+    /// Whether a row counts as running (menu bar number, `--snapshot` count). A reopened turn has
+    /// already stopped: it stays listed with its reason but is not counted. Every other reason
+    /// is only a hint and the row still counts.
+    public static func isCounted(_ row: TaskRow) -> Bool {
+        !row.orphanReasons.contains(reopenedReason)
+    }
 
     /// First host seen for each running turn ("thread/turn"), kept for a day after the row disappears:
     /// a turn whose host died drops out, then comes back when another process reopens the thread.
@@ -96,7 +105,7 @@ public struct TaskManagement {
         // A running turn never moves between processes. A host that started after the turn, or
         // a different process holding the lock than the one that ran the turn, only reopened it.
         if row.agent == .codex, takenOver || (facts.startedAt.map { $0 > row.startedAt + 2 } ?? false) {
-            reasons.append("本轮由已退出的进程发起，现在的进程只是重新打开了对话，本轮实际已停止")
+            reasons.append(reopenedReason)
         }
         if privateHost, facts.parentPID == 1 {
             reasons.append("启动它的终端或程序已退出，进程已被系统收养（父进程为 launchd）")

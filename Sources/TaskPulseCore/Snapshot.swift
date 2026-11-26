@@ -8,8 +8,10 @@ package struct Snapshot: Encodable, Equatable {
     package let collectMs: Double
     /// `~/.claude/sessions` could be listed (a missing directory counts as readable and empty). Added by 003.
     package let claudeReadable: Bool
+    /// Rows that count as running. Reopened turns (004) stay in `tasks` but are left out here.
+    package var countedTasks: [TaskRow] { tasks.filter(TaskManagement.isCounted) }
     /// Codex plus Claude running tasks; unknown when either source cannot be read.
-    package var count: Int? { sessionsReadable && claudeReadable ? tasks.count : nil }
+    package var count: Int? { sessionsReadable && claudeReadable ? countedTasks.count : nil }
 
     package init(tasks: [TaskRow], interrupted: [InterruptedRow], sessionsReadable: Bool, daemon: String, collectMs: Double,
                  claudeReadable: Bool = true) {
@@ -59,7 +61,8 @@ package struct MenuStatus: Equatable {
     package let accessibilityLabel: String
 
     package init(_ snapshot: Snapshot?) {
-        let tasks = snapshot?.tasks ?? []
+        // Same rows as `Snapshot.count`: reopened turns are not counted.
+        let tasks = snapshot?.countedTasks ?? []
         let waiting = tasks.reduce(0) { $0 + ($1.waiting ? 1 : 0) }
         icon = waiting > 0 ? "hand.raised.fill" : "waveform.path.ecg"
         let codex = tasks.filter { $0.agent == .codex }.count

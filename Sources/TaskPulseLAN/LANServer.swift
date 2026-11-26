@@ -17,7 +17,8 @@ extension WireSnapshot {
                      activity: scrub(row.activity), waiting: row.waiting, startedAt: row.startedAt,
                      lastEventAt: row.lastEventAt, orphanReasons: row.orphanReasons.map(scrub))
         }
-        self.init(macName: macName, count: snapshot.count, waitingCount: tasks.filter(\.waiting).count,
+        // Same counting as the menu bar: reopened turns (004) are listed but not counted.
+        self.init(macName: macName, count: snapshot.count, waitingCount: snapshot.countedTasks.filter(\.waiting).count,
                   tasks: tasks, sessionsReadable: snapshot.sessionsReadable, serverTime: serverTime)
     }
 }

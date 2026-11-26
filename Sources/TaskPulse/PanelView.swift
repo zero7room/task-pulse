@@ -29,6 +29,8 @@ struct PanelView: View {
     }
 
     private var tasks: [TaskRow] { snapshot?.tasks ?? [] }
+    /// The header number uses the menu bar's count: reopened turns are listed but not counted.
+    private var counted: [TaskRow] { snapshot?.countedTasks ?? [] }
     private var waitingCount: Int { tasks.filter(\.waiting).count }
     private var orphanCount: Int { tasks.filter { !$0.orphanReasons.isEmpty }.count }
     private var mood: PanelMood { waitingCount > 0 ? .waiting : (tasks.isEmpty ? .idle : .running) }
@@ -95,10 +97,10 @@ struct PanelView: View {
     // MARK: Header
 
     private func header(_ snapshot: Snapshot) -> some View {
-        let agents = Set(tasks.map(\.agent))
+        let agents = Set(counted.map(\.agent))
         let headline: String = {
             if !snapshot.sessionsReadable { return "读不到会话记录" }
-            if tasks.isEmpty { return "没有进行中的任务" }
+            if counted.isEmpty { return "没有进行中的任务" }
             return agents.count == 1 ? "项 \(agents.first!.displayName) 任务进行中" : "项任务进行中"
         }()
         return VStack(alignment: .leading, spacing: 2) {
@@ -110,7 +112,7 @@ struct PanelView: View {
                 Spacer()
                 if agents.count > 1 {
                     ForEach([AgentKind.codex, .claude], id: \.self) { agent in
-                        let count = tasks.filter { $0.agent == agent }.count
+                        let count = counted.filter { $0.agent == agent }.count
                         HStack(spacing: 4) {
                             Text(verbatim: agent.displayName).foregroundStyle(Theme.tertiary)
                             Text(verbatim: "\(count)").foregroundStyle(Theme.secondary).monospacedDigit()
@@ -120,11 +122,11 @@ struct PanelView: View {
                 }
             }
             HStack(alignment: .center, spacing: 12) {
-                Text(verbatim: snapshot.sessionsReadable ? "\(tasks.count)" : "?")
+                Text(verbatim: snapshot.sessionsReadable ? "\(counted.count)" : "?")
                     .font(.system(size: 46, weight: .light, design: .rounded))
                     .monospacedDigit()
                     .contentTransition(.numericText())
-                    .animation(.snappy(duration: 0.35), value: tasks.count)
+                    .animation(.snappy(duration: 0.35), value: counted.count)
                     .foregroundStyle(LinearGradient(colors: [Theme.ink, Theme.ink.opacity(0.62)], startPoint: .top, endPoint: .bottom))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: headline).font(.system(size: 14, weight: .semibold))

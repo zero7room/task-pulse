@@ -58,6 +58,45 @@ func checkManagement() {
     check("新一轮重新记录托管进程", nextTurn.first?.orphanReasons.isEmpty == true)
     check("annotate 同时填写控制项", reopened.first?.controls == [.reveal])
 
+    // Reopened turns are listed with their reason but not counted (004 known gap 1).
+    let reopenedText = "本轮由已退出的进程发起，现在的进程只是重新打开了对话，本轮实际已停止"
+    func snap(_ rows: [TaskRow]) -> Snapshot {
+        Snapshot(tasks: rows, interrupted: [], sessionsReadable: true, daemon: "已连接", collectMs: 1)
+    }
+    var handover = TaskManagement()
+    let beforeHandover = handover.annotate([row(.terminal, pid: 600)], facts: [:], now: 1000)
+    let afterHandover = handover.annotate([row(.client, pid: 56)], facts: [:], now: 1004)
+    check("同一轮先后由两个 PID 托管时不计入菜单栏数字和 --snapshot 的 count",
+          snap(beforeHandover).count == 1 && MenuStatus(snap(beforeHandover)).suffix == " 1"
+          && snap(afterHandover).count == 0 && MenuStatus(snap(afterHandover)).suffix.isEmpty
+          && MenuStatus(snap(afterHandover)).accessibilityLabel == "运行中的任务 0 项")
+    var lateHost = TaskManagement()
+    let late = lateHost.annotate([row(.client, pid: 56)], facts: ["t1": HostFacts(startedAt: 903)], now: 1100)
+    var onTimeHost = TaskManagement()
+    let onTime = onTimeHost.annotate([row(.client, pid: 56)], facts: ["t1": HostFacts(startedAt: 902)], now: 1100)
+    check("托管进程晚于本轮开始 2 秒以上时不计数，恰好 2 秒仍计数",
+          snap(late).count == 0 && MenuStatus(snap(late)).suffix.isEmpty
+          && snap(onTime).count == 1 && MenuStatus(snap(onTime)).suffix == " 1")
+    check("不计数的重新打开轮次仍留在面板列表，原因写明本轮实际已停止",
+          snap(afterHandover).tasks.map(\.threadId) == ["t1"] && afterHandover.first?.orphanReasons.first == reopenedText
+          && snap(late).tasks.count == 1 && late.first?.orphanReasons.first == reopenedText)
+    let usual = [row(.exec, lastEventAt: 2700, id: "run"), row(.daemon, waiting: true, lastEventAt: 2700, id: "ask"),
+                 row(.exec, lastEventAt: 2700, id: "adopted"), row(.terminal, lastEventAt: 2700, id: "closed"),
+                 row(.client, id: "quiet")]
+    let usualFacts = ["run": healthy, "ask": healthy, "adopted": adopted, "closed": HostFacts(startedAt: 800, parentPID: 400, hasTerminal: false),
+                      "quiet": healthy]
+    var usualTracker = TaskManagement()
+    let usualRows = usualTracker.annotate(usual, facts: usualFacts, now: 2800)
+    let usualReasons = usualRows.map { $0.orphanReasons.count }
+    check("正常运行、等你确认，以及仅因父进程为 launchd、没有终端或 30 分钟无新记录而可能被遗忘的任务照常计数",
+          usualReasons == [0, 0, 1, 1, 1] && snap(usualRows).count == 5 && MenuStatus(snap(usualRows)).suffix == " 5"
+          && MenuStatus(snap(usualRows)).icon == "hand.raised.fill"
+          && !usualRows.contains { $0.orphanReasons.contains(reopenedText) })
+    check("坏输入：缺少托管进程的 PID 与事实时不判为重新打开，照常计数",
+          { var t = TaskManagement(); return snap(t.annotate([row(.client, pid: nil)], facts: [:], now: 1100)).count == 1 }())
+    check("Codex 会话目录夹具：终端发起的轮次被桌面端重新打开后，列表保留一行但计数为 0",
+          (try? takeoverFromRollout()) == true)
+
     // Controls per host.
     check("客户端只能打开对话", TaskManagement.controls(row(.client)) == [.reveal])
     check("守护进程线程可中断和结束本轮", TaskManagement.controls(row(.daemon)) == [.interrupt, .terminate]
@@ -108,4 +147,48 @@ func checkManagement() {
     let claude = row(.terminal, agent: .claude, pid: 500)
     check("Claude 进程按路径识别", refusal(claude, live(path: "/u/.local/share/claude/versions/2.1.330", args: [], lock: false)) == nil
           && refusal(claude, live(path: "/opt/node/bin/node", args: [], lock: false)) == "进程不是 claude")
+}
+
+/// A turn started in a TUI, then reopened by the desktop app, read from a rollout in a temporary
+/// Codex home (TASKPULSE_CODEX_HOME / TASKPULSE_CLAUDE_HOME point there, never at the real ones).
+private func takeoverFromRollout() throws -> Bool {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent("taskpulse-takeover-\(UUID().uuidString)")
+    let saved = ["TASKPULSE_CODEX_HOME", "TASKPULSE_CLAUDE_HOME"].map { ($0, ProcessInfo.processInfo.environment[$0]) }
+    setenv("TASKPULSE_CODEX_HOME", root.appendingPathComponent("codex").path, 1)
+    setenv("TASKPULSE_CLAUDE_HOME", root.appendingPathComponent("claude").path, 1)
+    defer {
+        for (key, value) in saved {
+            if let value { setenv(key, value, 1) } else { unsetenv(key) }
+        }
+        try? fm.removeItem(at: root)
+    }
+    guard let codexHome = ProcessInfo.processInfo.environment["TASKPULSE_CODEX_HOME"] else { return false }
+    let sessions = URL(fileURLWithPath: codexHome).appendingPathComponent("sessions/2026/11/26")
+    try fm.createDirectory(at: sessions, withIntermediateDirectories: true)
+    try fm.createDirectory(at: root.appendingPathComponent("claude"), withIntermediateDirectories: true)
+    let url = sessions.appendingPathComponent("rollout-takeover.jsonl")
+    try fm.copyItem(at: fixtures.appendingPathComponent("exec.jsonl"), to: url)
+    let state = try read(url)
+    let id = state.meta.id
+    let tui = LockOwner(pid: 108, executable: "/local/bin/codex", arguments: ["-c", "a=b"])
+    let desktop = LockOwner(pid: 101, executable: "/Applications/ChatGPT.app/Contents/MacOS/codex", arguments: [])
+    var summary = TaskSummary()
+    var management = TaskManagement()
+    func snapshot(_ owner: LockOwner, now: TimeInterval) -> Snapshot {
+        // Same steps as Collector.manage: the lock owner's pid goes on the row, then annotate.
+        let rows = summary.collect(states: [id: state], owners: [id: owner], daemon: DaemonStatus(connected: false),
+                                   titles: [:], now: now).tasks.map { row -> TaskRow in
+            var row = row
+            row.pid = owner.pid
+            return row
+        }
+        return Snapshot(tasks: management.annotate(rows, facts: [:], now: now), interrupted: [], sessionsReadable: true,
+                        daemon: "未使用", collectMs: 1)
+    }
+    let running = snapshot(tui, now: 200)
+    let reopened = snapshot(desktop, now: 202)
+    return running.count == 1 && running.tasks.first?.orphanReasons.isEmpty == true
+        && reopened.count == 0 && reopened.tasks.map(\.threadId) == [id]
+        && reopened.tasks.first?.orphanReasons.first?.hasPrefix("本轮由已退出的进程发起") == true
 }
