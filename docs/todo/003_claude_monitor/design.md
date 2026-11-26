@@ -75,6 +75,7 @@
 - 2026-11-22　探针会话对照（`CLAUDE_CONFIG_DIR=/tmp/ccprobe`，快照用 `TASKPULSE_CLAUDE_HOME=/tmp/ccprobe`）：交互会话弹 Bash 权限框时快照为「等你确认：工具权限」、`waiting=true`；批准后变 `idle` 并移除；同时跑一个 `claude -p` 执行 `sleep 12`，两行并存且起点与真值一致；`SIGKILL` 掉 `-p` 进程后记录仍为 `busy`，快照不计数并列入异常中断；伪造一条 pid 指向存活的非 Claude 进程、`procStart` 不符的记录，同样不计数。
 - 2026-11-25　Claude 行的「N 分钟无新记录」满 60 分钟后写成「X 小时 Y 分钟无新记录」，与 Codex 共用 `durationText(minutes:)`，新增检查「Claude 静默超过一小时按「小时 分钟」注明」。
 - 2026-11-25　`PerfChecks.swift` 新增 50 MB 会话记录冷启动检查，Claude 部分 4 项（与 001 同日条目同属 `checkColdStartPerf` 的 9 项）；make check 282 项通过，make lint 通过。读取量通过 `ClaudeTranscriptReader.bytesRead` 断言，并断言识别出最后的提问（turn id 与提问首行）和标题；合成文件在 `.build` 下的临时目录，读完即删除。Claude 实测：提问靠近尾部（前一轮提问与 ai-title、custom-title 也在尾部附近）时读取 7341553 字节、约 0.0013 秒，提问靠近开头时读取 105940672 字节、约 0.179 秒；读取上限分别为 8 MiB 和 104 MiB；耗时阈值尾部 2 秒、开头 20 秒，均不小于实测值的 5 倍。
+- 2026-11-26　`ClaudeChecks.swift` 新增 Claude 坏输入检查 13 项（`checkClaude` 调用的 `checkClaudeBadInput`，夹具在临时目录，`TASKPULSE_CLAUDE_HOME`、`TASKPULSE_CODEX_HOME` 指向它）：末行写到一半时不计入、补齐后解析；非 UTF-8 行冷启动与增量都跳过，结果同去掉坏行的对照夹具；4 MiB 超大单行增量轮读取恰为新增字节（上限 4 MiB + 64 KiB）、冷启动回找不超过 10 MiB（实测 9471494 字节）；转录文件、projects 下会话目录、单个会话记录、sessions 目录不可读时不崩溃，前三种按已有口径回退或不计，最后一种标为不可读且 Codex 计数不变。夹具暴露缺陷：`JSONDecoder` 会接受字符串里的非法 UTF-8，坏行被当成新一轮的提问；`ClaudeTranscriptReader` 改为先校验 UTF-8，不合法的行跳过（游标照常推进，计数口径不变）。make check 325 项通过，make lint 通过。
 
 ## 已知不足
 
