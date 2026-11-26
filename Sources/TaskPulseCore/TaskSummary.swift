@@ -111,6 +111,9 @@ public struct TaskSummary {
     private var losses = [String: InterruptedRow]()
     public init() {}
 
+    /// Interrupted rows remembered by thread id (first-seen time of each loss).
+    public var lossCount: Int { losses.count }
+
     public mutating func collect(states: [String: ThreadState], owners: [String: LockOwner],
                                  daemon: DaemonStatus, titles: [String: String], now: TimeInterval) -> TaskList {
         var tasks: [TaskRow] = []

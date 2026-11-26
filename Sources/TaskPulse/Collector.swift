@@ -3,17 +3,10 @@ import TaskPulseCore
 
 // A Collector belongs to a single polling queue.
 final class Collector {
-    private struct Watched {
-        let url: URL
-        var reader: RolloutReader
-        var lost = false
-    }
     private let home: URL
     private var scanner: LockScanner
     private let daemon: DaemonClient
-    private var catalog = RolloutCatalog()
-    private var watched = [String: Watched]()
-    private var names = ThreadNames()
+    private var codex: CodexSessions
     private var summary = TaskSummary()
     private let claude: ClaudeCollector
     private var management = TaskManagement()
@@ -25,6 +18,7 @@ final class Collector {
         home = environment["TASKPULSE_CODEX_HOME"].map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
         scanner = LockScanner(home: home)
+        codex = CodexSessions(home: home)
         claude = ClaudeCollector(environment: environment)
         daemon = DaemonClient(path: environment["TASKPULSE_DAEMON_SOCK"] ??
                               home.appendingPathComponent("app-server-control/app-server-control.sock").path)
@@ -40,37 +34,12 @@ final class Collector {
         var tasks: [TaskRow] = []
         var interrupted: [InterruptedRow] = []
         do {
-            let root = home.appendingPathComponent("sessions")
-            _ = try FileManager.default.contentsOfDirectory(atPath: root.path)
-            var missing = Set<String>()
-            for (id, owner) in owners {
-                if let found = readLocked(id, candidates: RolloutCatalog.newestFirst(owner.openRollouts)) {
-                    watched[id] = found
-                } else {
-                    missing.insert(id)
-                }
-            }
-            if !missing.isEmpty {
-                try catalog.refresh(root: root, now: clock(), ids: missing)
-                for id in missing {
-                    watched[id] = readLocked(id, candidates: catalog.candidates(for: id))
-                }
-            }
-            try? names.update(from: home.appendingPathComponent("session_index.jsonl"))
-            // Drain the last bytes once on lock loss. A normal completion and process
-            // exit often both happen between two polls.
-            for (id, var previous) in watched where owners[id] == nil && !previous.lost {
-                try? previous.reader.update(from: previous.url, expectedID: id, allowColdStart: false)
-                previous.lost = true
-                watched[id] = previous
-            }
-            let states = watched.compactMapValues { $0.reader.state }
+            let states = try codex.poll(open: owners.mapValues(\.openRollouts), now: clock())
             let list = summary.collect(states: states, owners: owners, daemon: status,
-                                       titles: names.titles, now: clock().timeIntervalSince1970)
+                                       titles: codex.titles, now: clock().timeIntervalSince1970)
             tasks = list.tasks
             interrupted = list.interrupted
-            let visibleLosses = Set(interrupted.map(\.threadId))
-            watched = watched.filter { owners[$0.key] != nil || visibleLosses.contains($0.key) }
+            codex.retain(Set(owners.keys).union(interrupted.map(\.threadId)))
         } catch { readable = false }
         // 003: Claude sessions are a separate source; an unreadable ~/.claude only affects its own rows.
         let claudeList = claude.collect(now: clock().timeIntervalSince1970)
@@ -119,14 +88,4 @@ final class Collector {
         return management.annotate(rows, facts: facts, now: clock().timeIntervalSince1970)
     }
 
-    private func readLocked(_ id: String, candidates: [URL]) -> Watched? {
-        for url in candidates {
-            var reader = watched[id]?.url == url ? watched[id]!.reader : RolloutReader()
-            do {
-                try reader.update(from: url, expectedID: id)
-                if reader.state?.meta.id == id { return Watched(url: url, reader: reader) }
-            } catch { continue }
-        }
-        return nil
-    }
 }

@@ -189,3 +189,151 @@ func checkColdStartPerf(_ dir: URL) throws {
           claudeTailSeconds < coldTailSecondsLimit && claudeHeadSeconds < coldHeadSecondsLimit)
     check("冷启动合成文件读完即删除", !fm.fileExists(atPath: rollout.path) && !fm.fileExists(atPath: transcriptURL.path))
 }
+
+// 30 Codex rollouts and 30 Claude sessions through the Core caches the collectors use:
+// a cold poll, an unchanged incremental poll (timed), then a poll after 10 of each were deleted.
+private let cacheSessionCount = 30
+private let cacheDeletedCount = 10
+// Wall-clock ceiling in seconds for one unchanged poll of all 60 sessions, at least 5x the measured debug build.
+private let incrementalSecondsLimit = 0.25
+
+func checkSessionCaches(_ dir: URL) throws {
+    let fm = FileManager.default
+    let root = dir.appendingPathComponent("perf-caches-\(UUID().uuidString)")
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+    let saved = ["TASKPULSE_CODEX_HOME", "TASKPULSE_CLAUDE_HOME"].map { ($0, ProcessInfo.processInfo.environment[$0]) }
+    setenv("TASKPULSE_CODEX_HOME", root.appendingPathComponent("codex").path, 1)
+    setenv("TASKPULSE_CLAUDE_HOME", root.appendingPathComponent("claude").path, 1)
+    defer {
+        for (key, value) in saved {
+            if let value { setenv(key, value, 1) } else { unsetenv(key) }
+        }
+    }
+    func home(_ key: String) throws -> URL {
+        guard let path = ProcessInfo.processInfo.environment[key] else { throw FixtureError.invalid(key) }
+        return URL(fileURLWithPath: path)
+    }
+    func line(_ text: String) -> Data { Data(text.utf8) + [10] }
+    var filler = Data()
+    for index in 0..<16 {
+        filler.append(Data(#"{"type":"other","payload":"\#(index)-"#.utf8))
+        filler.append(Data(repeating: 120, count: 4096))
+        filler.append(Data("\"}\n".utf8))
+    }
+    let now = Date()
+    let day = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: now)
+    let all = 0..<cacheSessionCount
+    let deleted = 0..<cacheDeletedCount
+
+    // Codex: rollouts in today's directory. Even sessions name their open rollout, odd ones fall back to the catalog.
+    let codexHome = try home("TASKPULSE_CODEX_HOME")
+    let dayDirectory = codexHome.appendingPathComponent(String(format: "sessions/%04d/%02d/%02d", day.year!, day.month!, day.day!))
+    try fm.createDirectory(at: dayDirectory, withIntermediateDirectories: true)
+    let exec = try String(contentsOf: fixtures.appendingPathComponent("exec.jsonl"), encoding: .utf8)
+    let codexIDs = all.map { String(format: "cccccccc-0000-4000-8000-%012d", $0) }
+    let rollouts = codexIDs.map { dayDirectory.appendingPathComponent("rollout-\($0).jsonl") }
+    for (id, url) in zip(codexIDs, rollouts) {
+        try (Data(exec.replacingOccurrences(of: "bbbbbbbb-0000-4000-8000-000000000002", with: id).utf8) + filler).write(to: url)
+    }
+    let indexURL = codexHome.appendingPathComponent("session_index.jsonl")
+    // Atomic replace gives the index a new inode, as a rewrite by Codex would.
+    func writeIndex(_ indices: Range<Int>) throws {
+        try indices.reduce(Data()) { $0 + line(#"{"id":"\#(codexIDs[$1])","thread_name":"会话 \#($1)"}"#) }
+            .write(to: indexURL, options: .atomic)
+    }
+    try writeIndex(all)
+    func held(_ indices: Range<Int>) -> [String: [URL]] {
+        Dictionary(uniqueKeysWithValues: indices.map { index -> (String, [URL]) in
+            (codexIDs[index], index % 2 == 0 ? [rollouts[index]] : [])
+        })
+    }
+
+    // Claude: presence records plus transcripts. The first 5 PIDs report no process (interrupted rows).
+    let claudeHome = try home("TASKPULSE_CLAUDE_HOME")
+    let presence = claudeHome.appendingPathComponent("sessions")
+    let project = claudeHome.appendingPathComponent("projects")
+        .appendingPathComponent(ClaudeSessionRecord.projectDirectoryName("/示例/花园"))
+    try fm.createDirectory(at: presence, withIntermediateDirectories: true)
+    try fm.createDirectory(at: project, withIntermediateDirectories: true)
+    let claudeIDs = all.map { String(format: "c1aude00-0000-4000-8000-%012d", $0) }
+    let records = all.map { presence.appendingPathComponent("\(50_000 + $0).json") }
+    let transcripts = claudeIDs.map { project.appendingPathComponent("\($0).jsonl") }
+    let launchedAt = now.timeIntervalSince1970 - 60
+    for index in all {
+        try JSONSerialization.data(withJSONObject: [
+            "pid": 50_000 + index, "sessionId": claudeIDs[index], "cwd": "/示例/花园", "startedAt": launchedAt * 1000,
+            "kind": "interactive", "entrypoint": "cli", "status": "busy"
+        ] as [String: Any]).write(to: records[index])
+        let prompt = line(#"{"type":"user","timestamp":"2026-11-25T00:01:00.000Z","isSidechain":false,"message":{"role":"user","content":"核对花期 \#(index)"},"turnPosition":{"promptIndex":1,"turnIndex":1},"origin":{"kind":"human"}}"#)
+        try (line(#"{"type":"ai-title","aiTitle":"花期"}"#) + prompt + filler).write(to: transcripts[index])
+    }
+    // Injected kernel start times: no real process is inspected or signalled.
+    func birth(_ pid: Int32) -> TimeInterval? { pid >= 50_005 ? launchedAt : nil }
+
+    var codex = CodexSessions(home: codexHome)
+    var claude = ClaudeSessions(home: claudeHome)
+    var codexSummary = TaskSummary()
+    var claudeSummary = ClaudeSummary()
+    // Mirrors Collector.collect and ClaudeCollector.collect without the lock scanner and daemon.
+    func poll(_ owned: [String: [URL]]) throws -> (codex: TaskList, claude: TaskList) {
+        let owners = owned.mapValues { LockOwner(pid: 7, executable: "/bin/codex", arguments: ["exec"], openRollouts: $0) }
+        let states = try codex.poll(open: owned, now: now)
+        let codexList = codexSummary.collect(states: states, owners: owners, daemon: .unused,
+                                             titles: codex.titles, now: now.timeIntervalSince1970)
+        codex.retain(Set(owned.keys).union(codexList.interrupted.map(\.threadId)))
+        let sessions = try claude.poll(birth: birth)
+        let claudeList = claudeSummary.collect(sessions, now: now.timeIntervalSince1970)
+        return (codexList, claudeList)
+    }
+    func cacheSizes() -> [Int] {
+        [codex.readerCount, codex.catalog.fileCount, codex.catalog.matchCount, codex.titles.count, codexSummary.lossCount,
+         claude.recordCount, claude.transcriptCount, claudeSummary.lossCount]
+    }
+
+    let cold = try poll(held(all))
+    check("30 个 Codex 和 30 个 Claude 会话冷启动：Codex 30 项进行中，Claude 25 项进行中、5 项中断",
+          cold.codex.count == 30 && cold.codex.interrupted.isEmpty
+          && cold.claude.count == 25 && cold.claude.interrupted.count == 5)
+
+    let bytesBefore = codex.bytesRead + claude.bytesRead
+    let start = DispatchTime.now().uptimeNanoseconds
+    let warm = try poll(held(all))
+    let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
+    let warmBytes = codex.bytesRead + claude.bytesRead - bytesBefore
+    print("INFO 60 个会话无变化的增量轮：\(warmBytes) 字节 \(seconds) 秒")
+    check("60 个会话无变化的增量轮读取 0 字节，结果与冷启动相同",
+          warmBytes == 0 && warm.codex.count == 30 && warm.claude.count == 25 && warm.claude.interrupted.count == 5)
+    check("60 个会话无变化的增量轮耗时低于 0.25 秒", seconds < incrementalSecondsLimit)
+    check("Codex 缓存不超过会话数：读取器、目录文件、目录候选、标题、中断记录都不超过 30，日期目录不超过 14",
+          codex.readerCount <= cacheSessionCount && codex.catalog.fileCount <= cacheSessionCount
+          && codex.catalog.matchCount <= cacheSessionCount && codex.titles.count <= cacheSessionCount
+          && codexSummary.lossCount <= cacheSessionCount && codex.catalog.directoryCount <= 14)
+    check("Claude 缓存不超过会话数：会话记录、对话读取器、中断记录都不超过 30",
+          claude.recordCount <= cacheSessionCount && claude.transcriptCount <= cacheSessionCount
+          && claudeSummary.lossCount <= cacheSessionCount)
+
+    // Delete 10 sessions of each kind: rollout, index line, presence record and transcript.
+    // Sessions 10..<15 of Codex only lose their lock, so they stay as interrupted rows.
+    for index in deleted {
+        try fm.removeItem(at: rollouts[index])
+        try fm.removeItem(at: records[index])
+        try fm.removeItem(at: transcripts[index])
+    }
+    try writeIndex(cacheDeletedCount..<cacheSessionCount)
+    let after = try poll(held(15..<cacheSessionCount))
+    let goneCodex = Set(codexIDs[deleted])
+    let goneClaude = Set(claudeIDs[deleted])
+    check("删除 10 个 Codex 会话后，对应的读取器和标题已清除",
+          codex.readerIDs.isDisjoint(with: goneCodex) && goneCodex.allSatisfy { codex.titles[$0] == nil })
+    check("删除 10 个 Claude 会话后，对应的会话记录、对话读取器和中断记录已清除",
+          claude.recordCount == cacheSessionCount - cacheDeletedCount && claude.transcriptIDs.isDisjoint(with: goneClaude)
+          && claudeSummary.lossCount == 0 && after.claude.interrupted.isEmpty)
+    check("删除 10 个会话后，两边各缓存元素数都不超过 20", cacheSizes().allSatisfy { $0 <= 20 })
+    check("删除后 Codex 15 项进行中、5 项仅失去锁的显示为中断，Claude 20 项进行中",
+          after.codex.count == 15 && Set(after.codex.interrupted.map(\.threadId)) == Set(codexIDs[10..<15])
+          && after.claude.count == 20)
+
+    try fm.removeItem(at: root)
+    check("缓存检查的合成文件用完即删除", !fm.fileExists(atPath: root.path))
+}

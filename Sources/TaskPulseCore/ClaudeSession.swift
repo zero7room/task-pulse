@@ -427,6 +427,9 @@ public struct ClaudeSummary {
     private var losses = [String: InterruptedRow]()
     public init() {}
 
+    /// Interrupted rows remembered by session id (first-seen time of each loss).
+    public var lossCount: Int { losses.count }
+
     public mutating func collect(_ sessions: [ClaudeSession], now: TimeInterval) -> TaskList {
         var tasks: [TaskRow] = []
         var interrupted: [InterruptedRow] = []
