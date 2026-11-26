@@ -29,7 +29,7 @@
 - Codex 与 Claude 的任务不分开排，合并后统一按上表分组。
 - 阈值沿用 004 的 10 分钟（`TaskManagement.waitingLimit`）、30 分钟（`TaskManagement.quietLimit`）和行内「无新记录」的 2 分钟，本文不改动。
 - 组标题：组里有任务时才显示，文字为「等你确认 N」「可能被遗忘 N」「运行中 N」。只有「运行中」一组时不显示组标题，与现在的样子一致。
-- 待新增（标准 4）：Core 中新增分组枚举（暂名 `PanelGroup`：`waiting`、`forgotten`、`running`）和统一的排序函数，`Collector.swift`、`TaskSummary.collect`、`ClaudeSummary.collect` 改用它；`TaskRowView.swift` 中 `RowPhase` 的判定移入 Core。
+- 现有（标准 4）：`TaskPulseCore/PanelModel.swift` 的分组枚举 `PanelGroup`（`waiting`、`forgotten`、`running`）、组内排序 `PanelGroup.precedes` 和 `PanelModel`（分组、排序、组标题）。`PanelView.swift` 按 `PanelModel.sections` 渲染，键盘选择也按这个顺序；`TaskRowView.swift` 不再有 `RowPhase`，状态灯颜色按 `PanelGroup` 映射。`Collector.swift`、`TaskSummary.collect`、`ClaudeSummary.collect` 仍保留原有排序（不影响面板，面板会重新排），留待后续单改为复用。
 
 ## 行内字段
 
@@ -41,12 +41,12 @@
 | `title` | 任务标题，单行，截短到 40 字符 | 线程名称（`titles`），否则本轮第一条用户消息 `Turn.userTitle`、`messageFallback`，否则「目录 · id 前 8 位」 | 自定义标题 `custom-title`，否则用户命名的 `record.name`，否则 `ai-title`，否则本轮提示词首行 `ClaudeTurn.promptTitle`，否则「目录 · id 前 8 位」 | 现有：`TaskRow.title` |
 | `elapsed` | 本轮已用时，时钟格式 `m:ss` 或 `h:mm:ss` | 本轮 `task_started` 的 `started_at`（`Turn.startedAt`） | 开启本轮的用户记录时间（`ClaudeTurn.startedAt`），没有记录时用 `statusUpdatedAt` | 现有：`TaskRow.startedAt`，由 `elapsedText` 格式化 |
 | `source` | 托管方式（客户端、终端、exec 等） | `LockOwner.hosting` 的 `Hosting.source` | `ClaudeSessionRecord.surface` | 现有：`TaskRow.source`，行内去掉重复的代理名 |
-| `directory` | 工作目录的最后一级 | 线程元数据 `ThreadMetadata.cwd` | 会话记录 `ClaudeSessionRecord.cwd` | 现有：由 `TaskRow.cwd` 在界面里取最后一级；待新增：移入 Core 展示模型 |
+| `directory` | 工作目录的最后一级 | 线程元数据 `ThreadMetadata.cwd` | 会话记录 `ClaudeSessionRecord.cwd` | 现有：`PanelRow.directory` |
 | `activity` | 当前活动，单行，命令截短到 60 字符 | `Turn.activity`：最后一个未结束的工具调用（`ToolCall.command`、`ToolCall.label`），否则过程说明 `commentary` | 最后一个未结束的工具（`ClaudeTool.activity`），否则过程说明 `commentary`；等待时取 `waitingFor` | 现有：`TaskRow.activity` |
-| `quiet` | 「N 分钟无新记录」，不在等待且距最近一条记录满 2 分钟时显示 | `now - Turn.lastEventAt` | `now - ClaudeTurn.lastEventAt` | 现有：拼在 `TaskRow.activity` 末尾，界面再拆开；待新增：作为展示模型的独立字段 |
-| `group` | 所属分组，决定位置和状态灯 | 见「分组与顺序」 | 见「分组与顺序」 | 待新增：`PanelGroup`，取代界面里的 `RowPhase` 判定 |
-| `waitingHint` | 等你确认时的去处提示：「回到客户端回应后继续」或「回到终端窗口确认后继续」 | `TaskRow.hosting` | `TaskRow.hosting`（由 `surface` 给出） | 现有：写在 `TaskRowView.swift`；待新增：移入 Core 展示模型 |
-| `forgottenHint` | 可能被遗忘的第一条原因，另有几条时写「另有 N 条」 | `TaskRow.orphanReasons` | `TaskRow.orphanReasons` | 现有：文字在 `TaskRowView.swift` 中拼接；待新增：移入 Core 展示模型 |
+| `quiet` | 「N 分钟无新记录」，不在等待且距最近一条记录满 2 分钟时显示 | `now - Turn.lastEventAt` | `now - ClaudeTurn.lastEventAt` | 现有：`PanelRow.quiet`（按 `now - lastEventAt` 计算，经 `durationText`）；`PanelRow.activity` 去掉采集时拼在 `TaskRow.activity` 末尾的同一提示 |
+| `group` | 所属分组，决定位置和状态灯 | 见「分组与顺序」 | 见「分组与顺序」 | 现有：`PanelRow.group`（`PanelGroup`），已取代界面里的 `RowPhase` 判定 |
+| `waitingHint` | 等你确认时的去处提示：「回到客户端回应后继续」或「回到终端窗口确认后继续」 | `TaskRow.hosting` | `TaskRow.hosting`（由 `surface` 给出） | 现有：`PanelRow.waitingHint` |
+| `forgottenHint` | 可能被遗忘的第一条原因，另有几条时写「另有 N 条」 | `TaskRow.orphanReasons` | `TaskRow.orphanReasons` | 现有：`PanelRow.forgottenHint`（行内不再加「可能被遗忘 · 」前缀，由图标和组标题表明） |
 
 ## 展开区字段
 
@@ -101,3 +101,4 @@
 ## 进展
 
 - 2026-11-25　立项，写成本设计文档：分组与顺序、行内与展开区字段表、最近步骤、不显示的内容。只改文档，不改代码，新增 0 项检查，make check 273 项通过。
+- 2026-11-26　新增 `TaskPulseCore/PanelModel.swift`（`PanelGroup`、分组与组内稳定排序、组标题、行内字段 `directory`、`quiet`、`waitingHint`、`forgottenHint`）；`PanelView` 按分组渲染并显示组标题，`TaskRowView` 删去 `RowPhase` 判定和提示拼接。新增 27 项检查（`checkPanelModel`），make check 333 项通过。

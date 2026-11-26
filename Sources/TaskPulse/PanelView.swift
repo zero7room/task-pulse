@@ -29,6 +29,10 @@ struct PanelView: View {
     }
 
     private var tasks: [TaskRow] { snapshot?.tasks ?? [] }
+    /// Groups, order and row fields from Core. Sorting ignores `now`; it only words `quiet`.
+    private var model: PanelModel { PanelModel(tasks: tasks, now: previewNow ?? Date().timeIntervalSince1970) }
+    /// Display order, which keyboard selection follows.
+    private var orderedTasks: [TaskRow] { model.rows.map(\.task) }
     private var waitingCount: Int { tasks.filter(\.waiting).count }
     private var orphanCount: Int { tasks.filter { !$0.orphanReasons.isEmpty }.count }
     private var mood: PanelMood { waitingCount > 0 ? .waiting : (tasks.isEmpty ? .idle : .running) }
@@ -45,11 +49,12 @@ struct PanelView: View {
             .onAppear {
                 guard live else { return }
                 ui.perform = actions.perform
-                ui.reconcile(tasks)
+                ui.reconcile(orderedTasks)
                 ui.startKeys()
             }
             .onDisappear { ui.stopKeys() }
-            .onChange(of: tasks) { _, rows in ui.reconcile(rows) }
+            // The order does not depend on the clock, so any `now` gives the same rows.
+            .onChange(of: tasks) { _, rows in ui.reconcile(PanelModel(tasks: rows, now: 0).rows.map(\.task)) }
     }
 
     private var content: some View {
@@ -155,13 +160,25 @@ struct PanelView: View {
 
     private var taskList: some View {
         let hostCounts = Dictionary(grouping: tasks.compactMap(\.pid), by: { $0 }).mapValues(\.count)
+        let model = self.model
         let rows = VStack(spacing: 2) {
-            ForEach(tasks) { row in
-                TaskRowView(row: row, selected: ui.selected == row.id, expanded: ui.expanded == row.id,
-                            confirming: ui.confirming == row.id,
-                            sent: ui.sent?.row == row.id ? ui.sent?.control : nil,
-                            sharedHost: row.pid.map { (hostCounts[$0] ?? 1) - 1 } ?? 0, ui: ui)
-                    .id(row.id)
+            ForEach(model.sections) { section in
+                if let title = section.title {
+                    SectionLabel(text: title)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20 - Theme.rowInset)
+                        .padding(.top, section.group == model.sections.first?.group ? 0 : 8)
+                        .padding(.bottom, 4)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                ForEach(section.rows) { item in
+                    let row = item.task
+                    TaskRowView(item: item, selected: ui.selected == row.id, expanded: ui.expanded == row.id,
+                                confirming: ui.confirming == row.id,
+                                sent: ui.sent?.row == row.id ? ui.sent?.control : nil,
+                                sharedHost: row.pid.map { (hostCounts[$0] ?? 1) - 1 } ?? 0, ui: ui)
+                        .id(row.id)
+                }
             }
         }
         .padding(.horizontal, Theme.rowInset)
