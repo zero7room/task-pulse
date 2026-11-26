@@ -11,6 +11,10 @@ import UserNotifications
     var enabled: Bool {
         didSet { defaults.set(enabled, forKey: NotificationRules.waitingKey) }
     }
+    /// "可能被遗忘" switch, stored in UserDefaults; on by default and independent of `enabled`.
+    var orphanEnabled: Bool {
+        didSet { defaults.set(orphanEnabled, forKey: NotificationRules.orphanKey) }
+    }
     /// The user turned TaskPulse notifications off in System Settings.
     private(set) var denied = false
     let available: Bool
@@ -24,6 +28,7 @@ import UserNotifications
     init(defaults: UserDefaults = .standard, bundleIdentifier: String? = Bundle.main.bundleIdentifier) {
         self.defaults = defaults
         enabled = NotificationRules.enabled(defaults.object(forKey: NotificationRules.waitingKey))
+        orphanEnabled = NotificationRules.enabled(defaults.object(forKey: NotificationRules.orphanKey))
         available = NotificationRules.canDeliver(bundleIdentifier: bundleIdentifier)
         super.init()
     }
@@ -31,11 +36,14 @@ import UserNotifications
     /// Called on the main queue for every published snapshot.
     func update(_ snapshot: Snapshot?) {
         guard let snapshot else { return }
-        let round = NotificationRules.waiting(previous: state, tasks: snapshot.tasks.map(NotificationInput.init),
-                                              enabled: enabled && available)
-        state = round.state
-        guard !round.notifications.isEmpty else { return }
-        pending.append(contentsOf: round.notifications)
+        let tasks = snapshot.tasks.map(NotificationInput.init)
+        let waiting = NotificationRules.waiting(previous: state, tasks: tasks, enabled: enabled && available)
+        let orphan = NotificationRules.orphan(previous: waiting.state, tasks: tasks,
+                                              enabled: orphanEnabled && available)
+        state = orphan.state
+        let notes = waiting.notifications + orphan.notifications
+        guard !notes.isEmpty else { return }
+        pending.append(contentsOf: notes)
         deliver()
     }
 
