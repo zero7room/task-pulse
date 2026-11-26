@@ -9,3 +9,4 @@
 | 003 | [同时监控本机 Claude Code 的任务](003_claude_monitor/design.md) |
 | 004 | [任务管理与孤岛治理](004_task_management/design.md) |
 | 005 | [面板信息层级](005_panel_hierarchy/design.md) |
+| 006 | [「等你确认」通知](006_notifications/design.md) |

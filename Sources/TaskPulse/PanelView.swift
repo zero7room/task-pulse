@@ -231,6 +231,7 @@ struct PanelView: View {
                     .foregroundStyle(Theme.tertiary)
                 }
                 PairingFooter() // 002: iPhone/Watch pairing code
+                NotificationFooter() // 006: "等你确认" notification switch
             }
             .padding(.horizontal, 20)
             .padding(.top, 9)
