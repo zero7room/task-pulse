@@ -15,6 +15,82 @@ func checkOpenFiles() {
     check("打开的旧分段文件按文件名归属各自的线程", files.rollouts(for: "abc").map(\.path) == [segment]
           && files.rollouts(for: "def").map(\.lastPathComponent) == ["rollout-def.jsonl"])
     check("临时对话没有 rollout 候选", files.rollouts(for: "temporary").isEmpty)
+    checkPanelModel()
+}
+
+/// 005: grouping, stable order and row fields of the panel model.
+func checkPanelModel() {
+    func task(_ id: String, agent: AgentKind = .codex, waiting: Bool = false, reasons: [String] = [],
+              started: Double, last: Double, hosting: Hosting = .terminal, cwd: String = "/work/garden",
+              activity: String = "进行中") -> TaskRow {
+        var row = TaskRow(threadId: id, turnId: "t-" + id, title: id, hosting: hosting, source: "", approvalReadable: true,
+                          lastEventAt: last, cwd: cwd, activity: activity, waiting: waiting, startedAt: started, elapsedSeconds: 0)
+        row.agent = agent
+        row.orphanReasons = reasons
+        return row
+    }
+    func order(_ model: PanelModel) -> [String] { model.rows.map(\.id) }
+
+    let mixed = [
+        task("run-b", started: 100, last: 900),
+        task("lost-late", agent: .claude, reasons: ["启动方已退出"], started: 50, last: 700),
+        task("wait-new", waiting: true, started: 10, last: 800),
+        task("run-a", agent: .claude, started: 100, last: 950),
+        task("wait-old-orphan", agent: .claude, waiting: true, reasons: ["等你确认已 12 分钟"], started: 300, last: 200),
+        task("lost-early", reasons: ["已 31 分钟无新记录"], started: 400, last: 300),
+        task("run-early", started: 20, last: 990),
+        task("lost-tie-b", reasons: ["没有控制终端"], started: 60, last: 300),
+        task("lost-tie-a", agent: .claude, reasons: ["没有控制终端"], started: 60, last: 300),
+    ]
+    let model = PanelModel(tasks: mixed, now: 1000)
+    let groupOf = Dictionary(uniqueKeysWithValues: model.rows.map { ($0.id, $0.group) })
+    check("等你确认的任务即使带遗忘原因也归入等你确认组", groupOf["wait-old-orphan"] == .waiting && groupOf["wait-new"] == .waiting)
+    check("不在等待且有遗忘原因的任务归入可能被遗忘组", groupOf["lost-late"] == .forgotten && groupOf["lost-early"] == .forgotten)
+    check("没有等待也没有遗忘原因的任务归入运行中组", groupOf["run-a"] == .running && groupOf["run-early"] == .running)
+    check("分组函数与面板模型给出同一结果", mixed.allSatisfy { PanelGroup($0) == groupOf[$0.threadId] })
+    check("组间顺序为等你确认、可能被遗忘、运行中", model.sections.map(\.group) == [.waiting, .forgotten, .running])
+    check("等你确认组按最近记录时间升序", model.sections[0].rows.map(\.id) == ["wait-old-orphan", "wait-new"])
+    check("可能被遗忘组按最近记录、开始时间、线程 id 升序，Codex 与 Claude 合并排序",
+          model.sections[1].rows.map(\.id) == ["lost-tie-a", "lost-tie-b", "lost-early", "lost-late"])
+    check("运行中组按开始时间再按线程 id 升序，不看最近记录",
+          model.sections[2].rows.map(\.id) == ["run-early", "run-a", "run-b"])
+    check("同一组任务在不同时刻和不同输入顺序下排序相同",
+          [0.0, 1000, 5000, 86_400].allSatisfy { order(PanelModel(tasks: Array(mixed.reversed()), now: $0)) == order(model) }
+          && order(PanelModel(tasks: mixed.shuffled(), now: 2_000_000)) == order(model))
+    check("组标题写组名和任务数", model.sections.map(\.title) == ["等你确认 2", "可能被遗忘 4", "运行中 3"])
+
+    let runningOnly = PanelModel(tasks: [task("r1", started: 1, last: 990), task("r2", started: 2, last: 990)], now: 1000)
+    check("只有运行中一组时不显示组标题", runningOnly.sections.count == 1 && runningOnly.sections[0].title == nil)
+    let noForgotten = PanelModel(tasks: [task("w", waiting: true, started: 1, last: 1), task("r", started: 2, last: 990)], now: 1000)
+    check("空组不出现，其余组照常显示标题", noForgotten.sections.map(\.title) == ["等你确认 1", "运行中 1"])
+    let forgottenOnly = PanelModel(tasks: [task("f", reasons: ["启动方已退出"], started: 1, last: 990)], now: 1000)
+    check("只有可能被遗忘一组时仍显示标题", forgottenOnly.sections.map(\.title) == ["可能被遗忘 1"])
+    check("没有任务时没有分组", PanelModel(tasks: [], now: 1000).sections.isEmpty)
+
+    func row(_ task: TaskRow, now: Double = 1000) -> PanelRow { PanelRow(task, now: now) }
+    check("目录取工作目录的最后一级", row(task("d", started: 0, last: 1000, cwd: "/Users/me/src/billing")).directory == "billing"
+          && row(task("d", started: 0, last: 1000, cwd: "/Users/me/src/billing/")).directory == "billing")
+    let quiet = task("q", started: 0, last: 1000, activity: "正在执行：make check · 2 分钟无新记录")
+    check("不足 2 分钟没有静默字段", row(quiet, now: 1119.999).quiet == nil)
+    check("满 2 分钟给出静默字段，分钟向下取整", row(quiet, now: 1120).quiet == "2 分钟无新记录"
+          && row(quiet, now: 1000 + 179.9).quiet == "2 分钟无新记录")
+    check("静默字段的时长经过 durationText", row(quiet, now: 1000 + 3600).quiet == "1 小时无新记录"
+          && row(quiet, now: 1000 + 7500).quiet == "\(durationText(minutes: 125))无新记录")
+    check("等待中的任务不显示静默字段", row(task("qw", waiting: true, started: 0, last: 0), now: 1000).quiet == nil)
+    check("活动文字去掉采集时拼接的静默提示，其余保留", row(quiet).activity == "正在执行：make check"
+          && row(task("a", started: 0, last: 1000, activity: "正在执行：echo a · b")).activity == "正在执行：echo a · b")
+    check("在客户端等待时提示回到客户端",
+          row(task("wc", waiting: true, started: 0, last: 0, hosting: .client)).waitingHint == "回到客户端回应后继续")
+    check("在终端等待时提示回到终端窗口", [Hosting.terminal, .daemon, .exec].allSatisfy {
+        row(task("wt", waiting: true, started: 0, last: 0, hosting: $0)).waitingHint == "回到终端窗口确认后继续" })
+    check("不在等待时没有等待提示", row(task("nw", started: 0, last: 1000, hosting: .client)).waitingHint == nil)
+    check("只有一条遗忘原因时只写这一条", row(task("f1", reasons: ["启动方已退出"], started: 0, last: 1000)).forgottenHint == "启动方已退出")
+    check("多条遗忘原因时取第一条并写另有 N 条",
+          row(task("f3", reasons: ["启动方已退出", "没有控制终端", "已 31 分钟无新记录"], started: 0, last: 1000)).forgottenHint
+              == "启动方已退出，另有 2 条")
+    check("没有遗忘原因时没有遗忘提示", row(task("f0", started: 0, last: 1000)).forgottenHint == nil)
+    check("等待中的任务带遗忘原因时也给出遗忘提示",
+          row(task("wf", waiting: true, reasons: ["等你确认已 12 分钟"], started: 0, last: 0)).forgottenHint == "等你确认已 12 分钟")
 }
 
 func checkQuietTurns(_ dir: URL) throws {

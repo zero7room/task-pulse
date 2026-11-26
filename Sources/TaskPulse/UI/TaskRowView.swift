@@ -8,16 +8,9 @@ struct ActivityLine {
     let verb: String
     let detail: String?
     let monospaced: Bool
-    let stale: String?
 
-    init(_ raw: String, waiting: Bool) {
-        var text = raw
-        var stale: String?
-        if let range = text.range(of: " · ", options: .backwards), text[range.upperBound...].hasSuffix("无新记录") {
-            stale = String(text[range.upperBound...])
-            text = String(text[..<range.lowerBound])
-        }
-        self.stale = stale
+    /// `text` is `PanelRow.activity`: Core has already moved the quiet note into its own field.
+    init(_ text: String, waiting: Bool) {
         let parts = text.split(separator: "：", maxSplits: 1).map(String.init)
         let head = parts.first ?? text
         let tail = parts.count > 1 ? parts[1] : nil
@@ -68,21 +61,13 @@ extension TaskRow {
     }
 }
 
-/// What the status light on a row says.
-enum RowPhase: Equatable {
-    case waiting, running, quiet, orphan
-
-    init(_ row: TaskRow, stale: Bool) {
-        if row.waiting { self = .waiting }
-        else if !row.orphanReasons.isEmpty { self = .orphan }
-        else if stale { self = .quiet }
-        else { self = .running }
-    }
+extension PanelGroup {
+    /// Colour of the status light; the group itself comes from Core.
     var color: Color {
         switch self {
         case .waiting: return Theme.amber
-        case .running, .quiet: return Theme.jade
-        case .orphan: return Theme.mist
+        case .running: return Theme.jade
+        case .forgotten: return Theme.mist
         }
     }
 }
@@ -90,7 +75,8 @@ enum RowPhase: Equatable {
 // MARK: - Row
 
 struct TaskRowView: View {
-    let row: TaskRow
+    /// Grouping and the worded fields come from Core (`PanelModel`); this view only renders.
+    let item: PanelRow
     let selected: Bool
     let expanded: Bool
     let confirming: Bool
@@ -100,9 +86,10 @@ struct TaskRowView: View {
     let ui: PanelInteraction
 
     @Environment(\.panelLive) private var live
-    private var activity: ActivityLine { ActivityLine(row.activity, waiting: row.waiting) }
-    private var orphan: Bool { !row.orphanReasons.isEmpty }
-    private var directory: String { URL(fileURLWithPath: row.cwd).lastPathComponent }
+    private var row: TaskRow { item.task }
+    private var activity: ActivityLine { ActivityLine(item.activity, waiting: row.waiting) }
+    private var orphan: Bool { item.forgottenHint != nil }
+    private var directory: String { item.directory }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -128,9 +115,8 @@ struct TaskRowView: View {
 
     private var summary: some View {
         let line = activity
-        let phase = RowPhase(row, stale: line.stale != nil)
         return HStack(alignment: .top, spacing: 12) {
-            AgentTile(agent: row.agent, phase: phase, lastEventAt: row.lastEventAt)
+            AgentTile(agent: row.agent, group: item.group, quiet: item.quiet != nil, lastEventAt: row.lastEventAt)
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(verbatim: row.title)
@@ -156,14 +142,11 @@ struct TaskRowView: View {
                     .truncationMode(.middle)
                     .padding(.top, 2)
                 activityRow(line).padding(.top, 8)
-                if row.waiting, !expanded {
-                    note(symbol: "arrow.uturn.backward", tint: Theme.amber.opacity(0.78),
-                         text: row.hosting == .client ? "回到客户端回应后继续" : "回到终端窗口确认后继续")
+                if let hint = item.waitingHint, !expanded {
+                    note(symbol: "arrow.uturn.backward", tint: Theme.amber.opacity(0.78), text: hint)
                 }
-                if orphan, !expanded {
-                    let extra = row.orphanReasons.count - 1
-                    note(symbol: "moon.zzz.fill", tint: Theme.mist,
-                         text: "可能被遗忘 · " + row.orphanReasons[0] + (extra > 0 ? "，另有 \(extra) 条" : ""))
+                if let hint = item.forgottenHint, !expanded {
+                    note(symbol: "moon.zzz.fill", tint: Theme.mist, text: hint)
                 }
             }
         }
@@ -212,10 +195,10 @@ struct TaskRowView: View {
                     .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Theme.hairline))
             }
             Spacer(minLength: 0)
-            if let stale = line.stale {
+            if let quiet = item.quiet {
                 HStack(spacing: 3) {
                     Image(systemName: "clock")
-                    Text(verbatim: stale)
+                    Text(verbatim: quiet)
                 }
                 .font(.system(size: 10.5))
                 .foregroundStyle(Theme.tertiary)
@@ -366,7 +349,8 @@ private struct RevealLayout: Layout {
 
 private struct AgentTile: View {
     let agent: AgentKind
-    let phase: RowPhase
+    let group: PanelGroup
+    let quiet: Bool
     let lastEventAt: TimeInterval
 
     var body: some View {
@@ -388,7 +372,7 @@ private struct AgentTile: View {
         .foregroundStyle(tint.opacity(0.92))
         .frame(width: 32, height: 32)
         .overlay(alignment: .bottomTrailing) {
-            StatusLight(phase: phase, lastEventAt: lastEventAt).offset(x: 5, y: 5)
+            StatusLight(group: group, quiet: quiet, lastEventAt: lastEventAt).offset(x: 5, y: 5)
         }
         .padding(.top, 1)
         .accessibilityHidden(true)
@@ -398,14 +382,16 @@ private struct AgentTile: View {
 /// Steady light for the task state. For two seconds after the task writes a new record it
 /// wears a ring; the ring is switched on the panel's shared one-second beat, not animated.
 private struct StatusLight: View {
-    let phase: RowPhase
+    let group: PanelGroup
+    /// Core's `PanelRow.quiet` is present: running, but no new record for a while.
+    let quiet: Bool
     let lastEventAt: TimeInterval
     /// When the latest record reached the panel (its own timestamp is older: collection runs every two seconds).
     @State private var arrivedAt: TimeInterval = 0
 
     var body: some View {
         Group {
-            if phase == .running {
+            if group == .running, !quiet {
                 Ticking(interval: PanelClock.beat) { now in light(fresh: now - arrivedAt < 2) }
             } else {
                 light(fresh: false)
@@ -415,18 +401,18 @@ private struct StatusLight: View {
     }
 
     private func light(fresh: Bool) -> some View {
-        let color = phase.color
+        let color = group.color
         return ZStack {
             // Knocks the light out of the tile behind it.
             Circle().fill(Theme.canvasBottom).frame(width: 11, height: 11)
-            switch phase {
+            switch group {
+            case .running where quiet:
+                Circle().fill(color.opacity(0.45)).frame(width: 7, height: 7)
             case .running, .waiting:
                 Circle().fill(color.opacity(0.22)).frame(width: 13, height: 13)
                 Circle().fill(color).frame(width: 7, height: 7)
                 if fresh { Circle().strokeBorder(color.opacity(0.55), lineWidth: 1).frame(width: 17, height: 17) }
-            case .quiet:
-                Circle().fill(color.opacity(0.45)).frame(width: 7, height: 7)
-            case .orphan:
+            case .forgotten:
                 Circle().strokeBorder(color, lineWidth: 1.4).frame(width: 7.5, height: 7.5)
             }
         }
