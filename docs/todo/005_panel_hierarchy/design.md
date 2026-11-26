@@ -102,3 +102,4 @@
 
 - 2026-11-25　立项，写成本设计文档：分组与顺序、行内与展开区字段表、最近步骤、不显示的内容。只改文档，不改代码，新增 0 项检查，make check 273 项通过。
 - 2026-11-26　新增 `TaskPulseCore/PanelModel.swift`（`PanelGroup`、分组与组内稳定排序、组标题、行内字段 `directory`、`quiet`、`waitingHint`、`forgottenHint`）；`PanelView` 按分组渲染并显示组标题，`TaskRowView` 删去 `RowPhase` 判定和提示拼接。新增 27 项检查（`checkPanelModel`），make check 357 项通过。
+- 2026-11-26　新增 `TaskPulseCore/PanelWork.swift`（`PanelWork.plan(panelVisible:)` 给出每轮快照变化后的工作计划，`PanelWork.perform` 按计划执行，`PanelWorkTally` 统计次数）；`TaskPulseApp.swift` 的 `onSnapshotChange` 与 `LivePanel` 改按计划执行：面板收起时跳过窗口调整和展示模型构建，局域网推送与通知判定每轮照常执行，用户可见行为不变。新增 9 项检查（`checkPanelWork`），make check 393 项通过。

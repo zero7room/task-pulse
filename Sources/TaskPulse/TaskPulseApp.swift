@@ -62,7 +62,7 @@ import TaskPulseCore
 private struct LivePanel: View {
     let monitor: Monitor
     var body: some View {
-        if monitor.panelVisible {
+        if PanelWork.plan(panelVisible: monitor.panelVisible).buildPanelModel {
             if let demo = PanelPreview.liveDemo { PanelView(snapshot: demo.snapshot, pulses: demo.pulses) }
             else { PanelView(snapshot: monitor.snapshot, pulses: monitor.pulses) }
         } else {
@@ -109,10 +109,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lan = LANService()
         lan?.update(monitor.snapshot)
         monitor.onSnapshotChange = { [weak self] in
-            self?.lan?.update(self?.monitor.snapshot)
-            self?.notifier.update(self?.monitor.snapshot)
-            // Grow or shrink with the task list while keeping the top edge under the menu bar.
-            DispatchQueue.main.async { self?.refit() }
+            guard let self else { return }
+            // 005: a hidden panel skips its model and window work; LAN and notifications always run.
+            PanelWork.perform(PanelWork.plan(panelVisible: monitor.panelVisible)) { item in
+                switch item {
+                case .pushLAN: self.lan?.update(self.monitor.snapshot)
+                case .evaluateNotifications: self.notifier.update(self.monitor.snapshot)
+                // LivePanel builds the model from the observed snapshot under the same plan.
+                case .buildPanelModel: break
+                // Grow or shrink with the task list while keeping the top edge under the menu bar.
+                case .fitWindow: DispatchQueue.main.async { [weak self] in self?.refit() }
+                }
+            }
         }
 
         panel = GlassPanel(content: LivePanel(monitor: monitor).environment(lan).environment(notifier)
