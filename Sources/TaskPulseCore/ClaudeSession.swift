@@ -114,6 +114,20 @@ public struct ClaudeTurn: Equatable {
     public fileprivate(set) var promptTitle: String?
     var commentary: String?
     var tools: [ClaudeTool] = []
+    /// Recent steps of this turn only, in memory. A new turn id starts empty; the buffer is dropped when the turn ends.
+    fileprivate var stepBuffer = StepBuffer()
+    public var steps: [Step] { stepBuffer.items }
+
+    fileprivate mutating func record(_ kind: StepKind, at time: TimeInterval, _ text: String) {
+        // After turn_duration only background agents run; their steps are not part of this turn.
+        guard !ended else { return }
+        stepBuffer.append(Step(kind: kind, at: time, text: text))
+    }
+}
+
+// ClaudeTurn and ClaudeTranscript stay Equatable; two buffers are equal when they hold the same steps.
+extension StepBuffer: Equatable {
+    public static func == (lhs: StepBuffer, rhs: StepBuffer) -> Bool { lhs.items == rhs.items }
 }
 
 struct ClaudeTool: Equatable {
@@ -152,6 +166,22 @@ struct ClaudeTool: Equatable {
             activity = "正在使用工具：\(short)"
         }
     }
+
+    /// Step kind and raw text of a tool_use: shell commands keep the command line, file edits only the
+    /// file name, everything else the tool name. `Step` clips the text.
+    static func step(name: String, input: ClaudeLine.Input?) -> (kind: StepKind, text: String) {
+        switch name {
+        case "Bash", "PowerShell":
+            if let command = input?.command, command.contains(where: { !$0.isWhitespace }) { return (.command, command) }
+        case "Edit", "MultiEdit", "Write", "NotebookEdit":
+            if let path = (input?.file_path ?? input?.notebook_path)?.nonempty {
+                return (.fileChange, URL(fileURLWithPath: path).lastPathComponent)
+            }
+            return (.fileChange, "修改文件")
+        default: break
+        }
+        return (.toolCall, name.hasPrefix("mcp__") ? (name.components(separatedBy: "__").last ?? name) : name)
+    }
 }
 
 /// One transcript line. Only the fields TaskPulse needs are decoded.
@@ -178,7 +208,9 @@ struct ClaudeLine: Decodable {
         let name: String?
         let input: Input?
         let tool_use_id: String?
-        private enum Key: String, CodingKey { case type, text, id, name, input, tool_use_id }
+        /// Text of a tool_result: a plain string or the text parts of a block list; nil for any other shape.
+        let output: String?
+        private enum Key: String, CodingKey { case type, text, id, name, input, tool_use_id, content }
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: Key.self)
             type = try fields.decode(String.self, forKey: .type)
@@ -187,6 +219,15 @@ struct ClaudeLine: Decodable {
             name = try? fields.decodeIfPresent(String.self, forKey: .name)
             input = try? fields.decodeIfPresent(Input.self, forKey: .input)
             tool_use_id = try? fields.decodeIfPresent(String.self, forKey: .tool_use_id)
+            if type != "tool_result" {
+                output = nil
+            } else if let plain = try? fields.decode(String.self, forKey: .content) {
+                output = plain
+            } else if let parts = try? fields.decode([Block].self, forKey: .content) {
+                output = parts.compactMap(\.text).joined(separator: "\n").nonempty
+            } else {
+                output = nil
+            }
         }
     }
     struct Message: Decodable {
@@ -252,6 +293,7 @@ extension ClaudeLine.Block {
         name = nil
         input = nil
         tool_use_id = nil
+        output = nil
     }
 }
 
@@ -285,6 +327,10 @@ public struct ClaudeTranscript: Equatable {
             let blocks = line.message?.blocks ?? []
             let results = Set(blocks.compactMap(\.tool_use_id))
             if !results.isEmpty { turn?.tools.removeAll { results.contains($0.id) } }
+            // Steps are independent of `tools`: a returned tool keeps its step, followed by the result.
+            for block in blocks where block.type == "tool_result" {
+                turn?.record(.result, at: time, StepText.resultSummary(block.output))
+            }
             if turn?.promptTitle == nil, line.isHumanPrompt, results.isEmpty {
                 turn?.promptTitle = Self.promptTitle(blocks.compactMap(\.text).joined(separator: "\n"))
             }
@@ -293,13 +339,18 @@ public struct ClaudeTranscript: Equatable {
                 if block.type == "tool_use", let id = block.id, let name = block.name {
                     turn?.tools.removeAll { $0.id == id }
                     turn?.tools.append(ClaudeTool(id: id, name: name, input: block.input))
-                } else if block.type == "text", let sentence = block.text?.commentarySentence {
+                    let step = ClaudeTool.step(name: name, input: block.input)
+                    turn?.record(step.kind, at: time, step.text)
+                } else if block.type == "text", let text = block.text, let sentence = text.commentarySentence {
                     turn?.commentary = sentence
+                    // The step keeps the whole text up to Step.textLimit, not the 60-character activity sentence.
+                    turn?.record(.commentary, at: time, text)
                 }
             }
         case "system" where line.subtype == "turn_duration":
             turn?.ended = true
             turn?.tools = []
+            turn?.stepBuffer = StepBuffer()
             turn?.pendingBackgroundAgents = line.pendingBackgroundAgentCount ?? 0
         default: break
         }

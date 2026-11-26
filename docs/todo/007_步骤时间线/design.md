@@ -51,3 +51,4 @@
 ## 进展
 
 - 2026-11-26　新增 Core 步骤类型与环形缓冲区，`ThreadState.consume` 按 rollout 记录追加步骤；新增 18 项检查（StepChecks.swift）和夹具 `Fixtures/steps.jsonl`；make check 324 项通过（0 项失败），make lint 通过。
+- 2026-11-26　Claude 一侧接入步骤缓冲区：`ClaudeTurn.steps` 由 `ClaudeTranscript.consume` 追加（tool_use 记工具调用，Bash 记命令，Edit、MultiEdit、Write、NotebookEdit 只记文件名；助手 text 记过程说明；tool_result 用 `StepText.resultSummary` 记结果摘要；时间取 timestamp，缺省用文件修改时间）；轮次 id 变化或 turn_duration 时清空，结束后不再追加；新增 20 项检查（ClaudeStepChecks.swift）和夹具 `Fixtures/claude-steps.jsonl`；本机 shell 不可用，make check 和 make lint 未在本机运行，通过项数以执行机记录为准。
