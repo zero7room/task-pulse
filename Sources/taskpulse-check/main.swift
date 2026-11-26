@@ -296,6 +296,7 @@ do {
     try checkDesignDocs(scratch)
     try checkClaudeSteps(scratch)
     checkPanelWork()
+    try checkDaemon()
 } catch { print("FAIL 读取合成夹具（\(error)）"); failed += 1 }
 print("合计 \(passed) PASS，\(failed) FAIL")
 exit(failed == 0 ? 0 : 1)
