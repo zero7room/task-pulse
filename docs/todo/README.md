@@ -10,3 +10,4 @@
 | 004 | [任务管理与孤岛治理](004_task_management/design.md) |
 | 005 | [面板信息层级](005_panel_hierarchy/design.md) |
 | 006 | [「等你确认」通知](006_notifications/design.md) |
+| 007 | [Codex 当前轮次的步骤时间线](007_步骤时间线/design.md) |

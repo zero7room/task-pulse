@@ -292,6 +292,7 @@ do {
     try checkColdStartPerf(scratch)
     try checkSessionCaches(scratch)
     checkNotifications()
+    try checkSteps(scratch)
 } catch { print("FAIL 读取合成夹具（\(error)）"); failed += 1 }
 print("合计 \(passed) PASS，\(failed) FAIL")
 exit(failed == 0 ? 0 : 1)

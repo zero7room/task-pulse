@@ -29,11 +29,11 @@ struct RolloutRecord: Decodable {
 enum RolloutEvent: Decodable {
     case start(String, TimeInterval), end(String)
     case user(String, canonical: Bool), comment(String)
-    case call(ToolCall), output(String), ignored
+    case call(ToolCall), output(String, summary: String), ignored
 
     private enum Key: String, CodingKey {
         case type, payload, turn_id, started_at, message, item, role, phase, content, text
-        case name, input, arguments, call_id
+        case name, input, arguments, call_id, output
     }
     private typealias Fields = KeyedDecodingContainer<Key>
 
@@ -73,7 +73,9 @@ enum RolloutEvent: Decodable {
             let input = try fields.decodeIfPresent(String.self, forKey: type == "function_call" ? .arguments : .input)
             self = .call(ToolCall(id: id, name: name, input: input ?? ""))
         case ("response_item", "function_call_output"), ("response_item", "custom_tool_call_output"):
-            self = .output(try fields.decode(String.self, forKey: .call_id))
+            let id = try fields.decode(String.self, forKey: .call_id)
+            // An output of an unexpected shape still closes the call; it only loses its summary.
+            self = .output(id, summary: StepText.resultSummary(Self.outputText(fields)))
         default:
             self = .ignored
         }
@@ -90,6 +92,22 @@ enum RolloutEvent: Decodable {
             }
         }
         return texts.joined(separator: "\n")
+    }
+
+    /// Output text as a plain string, an object with a string `content`, or a list of text parts.
+    private static func outputText(_ fields: Fields) -> String? {
+        if let text = try? fields.decode(String.self, forKey: .output) { return text }
+        if let object = try? fields.nestedContainer(keyedBy: Key.self, forKey: .output) {
+            if let text = try? object.decode(String.self, forKey: .content) { return text }
+            return try? content(object)
+        }
+        if var parts = try? fields.nestedUnkeyedContainer(forKey: .output) {
+            while !parts.isAtEnd {
+                guard let part = try? parts.nestedContainer(keyedBy: Key.self) else { return nil }
+                if let text = try? part.decodeIfPresent(String.self, forKey: .text), !text.isEmpty { return text }
+            }
+        }
+        return nil
     }
 
     private static func commentary(_ fields: Fields, textKey: Key? = nil) throws -> Self {
