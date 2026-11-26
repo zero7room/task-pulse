@@ -51,3 +51,4 @@
 ## 进展
 
 - 2026-11-26　新增 Core 步骤类型与环形缓冲区，`ThreadState.consume` 按 rollout 记录追加步骤；新增 18 项检查（StepChecks.swift）和夹具 `Fixtures/steps.jsonl`；make check 324 项通过（0 项失败），make lint 通过。
+- 2026-11-26　`--snapshot` 的 JSON 中每项任务新增 `steps`（Codex 取当前轮次的步骤，Claude 为空数组），每条只编码 `kind`、`at`、`text`；局域网协议不变，不推送到手机。新增 6 项检查（StepChecks.swift）；make check 预计 330 项，本机执行环境无法运行命令，通过项数待执行机记录核实。
