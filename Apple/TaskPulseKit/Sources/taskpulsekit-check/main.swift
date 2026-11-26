@@ -75,8 +75,13 @@ check("配对记录给出带 token 的客户端", mac.client?.token == "t0k" && 
 
 // MARK: Keychain (macOS login keychain; skipped when unavailable, e.g. in a locked CI session)
 
+// Writing with no login keychain makes macOS show a "keychain not found" dialog and wait for a
+// click. That happens whenever HOME points at a scratch directory (sandboxed verification runs),
+// so look for the keychain file first and never reach the Security call without one.
+let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+let hasLoginKeychain = FileManager.default.fileExists(atPath: home + "/Library/Keychains/login.keychain-db")
 let store = PairingStore(service: "local.taskpulse.check.\(UUID().uuidString)")
-if store.save(mac) {
+if hasLoginKeychain && store.save(mac) {
     var moved = mac
     moved.host = "192.168.31.70"
     check("钥匙串保存、更新与读取配对记录", store.load() == mac && store.save(moved) && store.load()?.host == "192.168.31.70")
