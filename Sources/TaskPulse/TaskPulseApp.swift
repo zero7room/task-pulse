@@ -90,6 +90,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var outsideClick: Any?
     /// 002: read-only LAN service for the iPhone and Apple Watch apps.
     private var lan: LANService?
+    /// 006: "等你确认" system notifications.
+    private let notifier = WaitingNotifier()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let key = "NSStatusItem Preferred Position \(Self.autosaveName)"
@@ -108,11 +110,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lan?.update(monitor.snapshot)
         monitor.onSnapshotChange = { [weak self] in
             self?.lan?.update(self?.monitor.snapshot)
+            self?.notifier.update(self?.monitor.snapshot)
             // Grow or shrink with the task list while keeping the top edge under the menu bar.
             DispatchQueue.main.async { self?.refit() }
         }
 
-        panel = GlassPanel(content: LivePanel(monitor: monitor).environment(lan)
+        panel = GlassPanel(content: LivePanel(monitor: monitor).environment(lan).environment(notifier)
             .environment(\.panelActions, actions.panelActions).environment(actions))
         panel.onClose = { [weak self] in self?.hide() }
 
