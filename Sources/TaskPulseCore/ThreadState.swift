@@ -33,6 +33,16 @@ public struct Turn {
     var messageFallback: String?
     var commentary: String?
     var calls: [ToolCall] = []
+    /// Recent steps of this turn only; a new turn starts with an empty buffer, and the buffer goes when the turn ends.
+    public fileprivate(set) var stepBuffer = StepBuffer()
+    public var steps: [Step] { stepBuffer.items }
+
+    fileprivate mutating func record(_ kind: StepKind, at time: TimeInterval, _ text: String) {
+        let step = Step(kind: kind, at: time, text: text)
+        // Codex writes the same commentary as both an event and a response item; keep one.
+        if kind == .commentary, let last = stepBuffer.last, last.kind == .commentary, last.text == step.text { return }
+        stepBuffer.append(step)
+    }
 
     var waitingForInput: Bool { calls.contains { $0.waitsForInput } }
     func activity(waiting: Bool, approval: Bool) -> String {
@@ -67,12 +77,18 @@ public struct ThreadState {
             if canonical && current.userTitle == nil { turn?.userTitle = title }
             if !canonical && current.messageFallback == nil { turn?.messageFallback = title }
         case let .comment(text):
-            if let line = text.commentarySentence { turn?.commentary = line }
+            if let line = text.commentarySentence {
+                turn?.commentary = line
+                turn?.record(.commentary, at: time, line)
+            }
         case let .call(call):
             turn?.calls.removeAll { $0.id == call.id }
             turn?.calls.append(call)
-        case let .output(id):
+            turn?.record(call.stepKind, at: time, call.stepText)
+        case let .output(id, summary):
+            // Steps are independent of `calls`: closing the call keeps its step in the buffer.
             turn?.calls.removeAll { $0.id == id }
+            turn?.record(.result, at: time, summary)
         case .start, .ignored:
             break
         }

@@ -6,6 +6,9 @@ struct ToolCall {
     let command: String?
     let isTestCommand: Bool
     let label: String
+    /// Kind and unclipped text of the step this call adds to the turn's step buffer.
+    let stepKind: StepKind
+    let stepText: String
 
     // Skip literals and comments when looking for nested tool invocations.
     private static let nestedCalls = try! NSRegularExpression(pattern:
@@ -76,6 +79,16 @@ struct ToolCall {
         let lowercase = fullCommand?.lowercased() ?? ""
         isTestCommand = Self.testKeywords.contains(where: lowercase.contains)
         waitsForInput = names.contains("request_user_input")
+        if let fullCommand {
+            stepKind = .command
+            stepText = fullCommand
+        } else if names.contains("apply_patch") {
+            stepKind = .fileChange
+            stepText = StepText.patchedFiles(input)
+        } else {
+            stepKind = .toolCall
+            stepText = names.count > 1 ? names[1...].joined(separator: "、") : shortName
+        }
         if names.contains(where: { $0.contains("imagegen") || $0 == "image_gen" }) { label = "正在生成图像" }
         else if names.contains("apply_patch") { label = "正在修改文件" }
         else if names.contains(where: { ["wait_agent", "wait_for_agent"].contains($0) }) { label = "正在等待子代理" }
