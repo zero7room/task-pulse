@@ -357,10 +357,16 @@ public struct ClaudeTranscriptReader {
         defer { bytesRead += cursor.bytesRead - before }
         try cursor.read(file, through: end) { data in
             if Self.skippedPrefixes.contains(where: { data.starts(with: $0) }) { return }
-            if let line = try? decoder.decode(ClaudeLine.self, from: data) {
+            if let line = Self.decode(data, with: decoder) {
                 transcript.consume(line, modifiedAt: current.modifiedAt)
             }
         }
+    }
+
+    /// JSONDecoder may repair invalid UTF-8 inside strings; such a line is damaged, so skip it.
+    private static func decode(_ data: Data, with decoder: JSONDecoder) -> ClaudeLine? {
+        guard String(data: data, encoding: .utf8) != nil else { return nil }
+        return try? decoder.decode(ClaudeLine.self, from: data)
     }
 
     private static let titleMarkers = [Data(#"{"type":"ai-title""#.utf8), Data(#"{"type":"custom-title""#.utf8)]
@@ -373,7 +379,7 @@ public struct ClaudeTranscriptReader {
             let previous = hit == 0 ? nil : try file.read(upToCount: 1, counting: &total)
             let atLineStart = hit == 0 || previous == newline
             if atLineStart, let data = try RolloutReader.readLine(file, from: hit, through: end, counting: &total),
-               let line = try? JSONDecoder().decode(ClaudeLine.self, from: data) {
+               let line = decode(data, with: JSONDecoder()) {
                 return line
             }
             before = hit
@@ -394,7 +400,7 @@ public struct ClaudeTranscriptReader {
             let previousLF = try RolloutReader.lastOffset(of: newline, in: file, from: 0, before: hit, counting: &total)
             let lineStart = previousLF.map { $0 + 1 } ?? 0
             if let data = try RolloutReader.readLine(file, from: lineStart, through: lastLF + 1, counting: &total),
-               let line = try? decoder.decode(ClaudeLine.self, from: data),
+               let line = decode(data, with: decoder),
                line.type == "user", let position = line.turnPosition, !line.isSidechain {
                 if let found, found.position != position { break }
                 found = (lineStart, position)
