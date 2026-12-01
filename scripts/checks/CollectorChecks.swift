@@ -4,12 +4,16 @@ import TaskPulseCore
 // Substitute only the OS lock inventory. Exercise Collector, its real reader,
 // 14-day catalog and the real DaemonClient against a private home.
 struct LockScanner {
+    var agyHosts: [AGYSessions.Client: [String: [AGYHost]]] { [:] }
     static var held: [String: LockOwner] = [:]
     static var terminals: [TerminalClient] = []
-    init(home: URL) {}
+    static var hostFacts: [pid_t: HostFacts] = [:]
+    init(home: URL, agySessions: [AGYSessions]) {}
     var clients: [TerminalClient] { Self.terminals }
-    func owners() -> [String: LockOwner] { Self.held }
-    static func facts(pid: pid_t) -> HostFacts? { nil }
+    static var openOnly: [String: LockOwner] = [:]
+    var rolloutOwners: [String: LockOwner] { Self.openOnly }
+    func owners(includingSubagents: Bool = false) -> [String: LockOwner] { Self.held }
+    static func facts(pid: pid_t) -> HostFacts? { hostFacts[pid] }
 }
 
 @main enum Check {
@@ -33,7 +37,10 @@ struct LockScanner {
         try active.write(to: open, atomically: true, encoding: .utf8)
         try active.replacingOccurrences(of: id, with: "other").write(to: wrong, atomically: true, encoding: .utf8)
         try active.replacingOccurrences(of: "summer", with: "fallback").write(to: recent, atomically: true, encoding: .utf8)
-        let collector = Collector(environment: ["TASKPULSE_CODEX_HOME": home.path, "TASKPULSE_CLAUDE_HOME": home.path, "TASKPULSE_DAEMON_SOCK": home.appendingPathComponent("missing.sock").path])
+        let collector = Collector(environment: ["TASKPULSE_CODEX_HOME": home.path, "TASKPULSE_CLAUDE_HOME": home.path,
+                                                "TASKPULSE_AGY_DIR": home.appendingPathComponent("agy").path,
+                                                "TASKPULSE_AGY_DESKTOP_DIR": home.appendingPathComponent("agy-desktop").path,
+                                                "TASKPULSE_DAEMON_SOCK": home.appendingPathComponent("missing.sock").path])
         let temp = LockOwner(pid: 7, executable: "/bin/codex", arguments: ["-c", "a=b"])
         func collect(_ urls: [URL], _ args: [String] = ["exec"]) -> Snapshot {
             LockScanner.held = [id: LockOwner(pid: 8, executable: "/bin/codex", arguments: args, openRollouts: urls), "temp": temp]
@@ -53,5 +60,21 @@ struct LockScanner {
         s = collect([open], ["app-server"])
         precondition(s.daemon == "不可读" && s.approvalNotes == ["终端审批状态不可读"] && s.count == 1)
         print("PASS 存在守护进程持锁且连接失败仍计数并提示")
+        let childID = UUID().uuidString.lowercased()
+        let childFile = sessions.appendingPathComponent("\(day)/rollout-\(childID).jsonl")
+        let child = """
+        {"type":"session_meta","payload":{"id":"\(childID)","cwd":"/fixture","thread_source":"subagent","agent_path":"/root/verify"}}
+        {"type":"event_msg","payload":{"type":"task_started","turn_id":"child-turn","started_at":100}}
+        """
+        try (child + "\n").write(to: childFile, atomically: true, encoding: .utf8)
+        LockScanner.openOnly = [childID: LockOwner(pid: 7, executable: "/bin/codex", arguments: [], openRollouts: [childFile])]
+        s = collect([open], ["app-server"])
+        let sub = s.tasks.first(where: { $0.id == childID })
+        precondition(sub?.isSubagent == true && sub?.transcriptURL == childFile && sub?.controls.isEmpty == true)
+        precondition(s.mainSessions.count == 1 && s.count == 2)
+        LockScanner.openOnly = [:]
+        s = collect([open], ["app-server"])
+        precondition(!s.tasks.contains(where: { $0.id == childID }) && !s.interrupted.contains(where: { $0.id == childID }))
+        print("PASS Codex 共享宿主持有子任务记录时可独立平铺，关闭该记录后下线")
     }
 }

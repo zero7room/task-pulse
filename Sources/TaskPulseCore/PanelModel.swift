@@ -50,6 +50,8 @@ public struct PanelRow: Identifiable, Equatable {
     public let waitingHint: String?
     /// First reason the task may be forgotten, plus how many more there are.
     public let forgottenHint: String?
+    package var recentSteps: [Step] { task.agent == .claude ? task.claudeSteps : task.steps }
+    package var contextUsage: ContextUsage? { task.contextUsage }
 
     public var id: String { task.id }
 
@@ -62,7 +64,7 @@ public struct PanelRow: Identifiable, Equatable {
         directory = URL(fileURLWithPath: task.cwd).lastPathComponent
         activity = Self.strippingQuiet(task.activity)
         let silent = now - task.lastEventAt
-        quiet = !task.waiting && silent >= Self.quietAfter ? "\(durationText(minutes: Int(silent / 60)))无新记录" : nil
+        quiet = task.observesActivity && !task.waiting && silent >= Self.quietAfter ? "\(durationText(minutes: Int(silent / 60)))无新记录" : nil
         waitingHint = task.waiting ? (task.hosting == .client ? "回到客户端回应后继续" : "回到终端窗口确认后继续") : nil
         if let first = task.orphanReasons.first {
             let extra = task.orphanReasons.count - 1

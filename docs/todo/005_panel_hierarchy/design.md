@@ -43,6 +43,7 @@
 | `source` | 托管方式（客户端、终端、exec 等） | `LockOwner.hosting` 的 `Hosting.source` | `ClaudeSessionRecord.surface` | 现有：`TaskRow.source`，行内去掉重复的代理名 |
 | `directory` | 工作目录的最后一级 | 线程元数据 `ThreadMetadata.cwd` | 会话记录 `ClaudeSessionRecord.cwd` | 现有：`PanelRow.directory` |
 | `activity` | 当前活动，单行，命令截短到 60 字符 | `Turn.activity`：最后一个未结束的工具调用（`ToolCall.command`、`ToolCall.label`），否则过程说明 `commentary` | 最后一个未结束的工具（`ClaudeTool.activity`），否则过程说明 `commentary`；等待时取 `waitingFor` | 现有：`TaskRow.activity` |
+| `contextUsage` | 当前窗口用量，可用时显示百分比进度条 | rollout 最近的 `token_count` 数值和窗口容量 | 官方状态栏报告的百分比，会话记录可补充输入 token 数 | 现有，详情显示可用的原始用量 |
 | `quiet` | 「N 分钟无新记录」，不在等待且距最近一条记录满 2 分钟时显示 | `now - Turn.lastEventAt` | `now - ClaudeTurn.lastEventAt` | 现有：`PanelRow.quiet`（按 `now - lastEventAt` 计算，经 `durationText`）；`PanelRow.activity` 去掉采集时拼在 `TaskRow.activity` 末尾的同一提示 |
 | `group` | 所属分组，决定位置和状态灯 | 见「分组与顺序」 | 见「分组与顺序」 | 现有：`PanelRow.group`（`PanelGroup`），已取代界面里的 `RowPhase` 判定 |
 | `waitingHint` | 等你确认时的去处提示：「回到客户端回应后继续」或「回到终端窗口确认后继续」 | `TaskRow.hosting` | `TaskRow.hosting`（由 `surface` 给出） | 现有：`PanelRow.waitingHint` |
@@ -60,7 +61,7 @@
 | `process` | 托管进程「PID · 托管方式」 | 持锁进程 `LockOwner.pid` | 会话记录 `ClaudeSessionRecord.pid` | 现有：`TaskRow.pid`；不知道进程时不显示 |
 | `approvalReadable` | 「此任务的命令审批状态无法读取」提示 | 守护进程已连接或为 `codex exec` 时可读 | 始终可读 | 现有：`TaskRow.approvalReadable` |
 | `lastEvent` | 最近一条记录距今多久，例如「3 分钟前有新记录」 | `Turn.lastEventAt` | `ClaudeTurn.lastEventAt` | 待新增：文字经过 `durationText` |
-| `recentSteps` | 最近步骤，见下节 | rollout 记录 | transcript 记录 | 待新增（标准 5、6） |
+| `recentSteps` | 本轮活动，默认展示最近六条，可切到同轮更早的记录 | rollout 记录 | transcript 记录 | 现有，随采集快照刷新 |
 | `controls` | 可用操作：打开、中断、结束（结束需二次确认） | `TaskManagement.controls` | `TaskManagement.controls` | 现有：`TaskRow.controls`，规则与 004 相同 |
 
 ## 最近步骤
@@ -89,13 +90,13 @@
 **存放**　步骤只放在内存里，跟随读取器的状态，进程退出即消失：
 
 - 不落盘，不写入 `actions.log`，也不写入 Codex 和 Claude 的任何文件。
-- 不推送到手机和手表：不进入 `TaskRow` 的编码输出，不进入局域网接口，`Apple/TaskPulseKit` 的协议不变。也不进入 `--snapshot` 的输出。
+- 不推送到手机和手表，`Apple/TaskPulseKit` 的协议不变。Codex 步骤还可在本地 `--snapshot` 中查看，Claude 步骤由本机面板渲染。
 - 任务从面板消失后（结束、中断、进程退出且移出异常中断区），它的步骤随之丢弃。
 
 ## 不显示的内容
 
 - 不估算进度，不估算剩余时间，不显示完成百分比。
-- 不显示 token、费用和限额，这些交给 CodexBar 这类现有工具。
+- 上下文进度条显示窗口占用。费用和限额继续由 CodexBar 这类工具提供。
 - 所有用文字表达的时长（「N 分钟无新记录」「等你确认已 N 分钟」「N 分钟前有新记录」）都经过 `durationText(minutes:)`：不足 60 分钟写「N 分钟」，满 60 分钟写「X 小时 Y 分钟」，Y 为 0 时只写「X 小时」，分钟数由调用方向下取整。行首计时沿用 `elapsedText` 的时钟格式，步骤时间是本地时刻，都不是文字时长。
 
 ## 进展
@@ -103,3 +104,5 @@
 - 2026-11-25　立项，写成本设计文档：分组与顺序、行内与展开区字段表、最近步骤、不显示的内容。只改文档，不改代码，新增 0 项检查，make check 273 项通过。
 - 2026-11-26　新增 `TaskPulseCore/PanelModel.swift`（`PanelGroup`、分组与组内稳定排序、组标题、行内字段 `directory`、`quiet`、`waitingHint`、`forgottenHint`）；`PanelView` 按分组渲染并显示组标题，`TaskRowView` 删去 `RowPhase` 判定和提示拼接。新增 27 项检查（`checkPanelModel`），make check 357 项通过。
 - 2026-11-26　新增 `TaskPulseCore/PanelWork.swift`（`PanelWork.plan(panelVisible:)` 给出每轮快照变化后的工作计划，`PanelWork.perform` 按计划执行，`PanelWorkTally` 统计次数）；`TaskPulseApp.swift` 的 `onSnapshotChange` 与 `LivePanel` 改按计划执行：面板收起时跳过窗口调整和展示模型构建，局域网推送与通知判定每轮照常执行，用户可见行为不变。新增 9 项检查（`checkPanelWork`），make check 393 项通过。
+- 2026-11-27　第二版视觉与交互（只改 Mac UI，分组和排序规则不变）。尺寸相关判断集中到 `PanelViewport`：空列收窄为 `idleLane`，余下宽度给有任务的列；三列都空时只显示一条说明；矮窗口压缩性能区。等你确认的列标题计数变为琥珀色，组标题按分组着色。方向键选中时行带描边，静止指针不抢选中。详情按 T 打开只读终端；返回列表时性能采样不再重启。终端向上滚动时暂停跟随（macOS 15+）。缩放手柄使用系统缩放光标，悬停时高亮，双击恢复自动尺寸。`scripts/checks/BoardChecks.swift` 新增列宽、指针接管与 T 键检查；`--render-preview` 新增 `board-short`、`board-wide`、`keyboard` 三张图。本条写入时尚未在本机运行 make check / make lint；仓库所有者随后复验通过。
+- 2026-11-27　验收修正。行内快捷操作不再浮在行右下角：行宽不小于 `PanelViewport.inlineControlsRow`（340 点）时，内联在活动行末尾，有操作的行固定预留按钮高度；更窄时收为标题行预留槽位里的「⋯」菜单，元信息行同步留出该列。标题区改为左对齐，脉冲在右侧固定宽 `pulseWidth`。自动高度的行深计算移到 `PanelViewport.rowDepth(for:)`，应用和预览共用；空态、不可读、加载三张预览按自动尺寸渲染。新增预览 `hover-narrow`（238 点列）。本条写入时尚未运行检查。

@@ -34,7 +34,7 @@ func proc_pidpath(_ pid: Int32, _ buffer: UnsafeMutableRawPointer, _ size: UInt3
 
 @main enum Probe {
     static func main() {
-        var scanner = LockScanner(home: URL(fileURLWithPath: "/unused"))
+        var scanner = LockScanner(home: URL(fileURLWithPath: "/unused"), agySessions: [])
         _ = scanner.owners()
         _ = scanner.owners()
         precondition(Inventory.lookups == 1)

@@ -72,6 +72,10 @@ final class TaskController {
         let outcome: Result<String, Refusal>
         if !row.controls.contains(control) {
             outcome = .failure(Refusal("这项任务不支持此操作"))
+        } else if control == .dismiss {
+            outcome = collector.dismissSubagent(row)
+                ? .success("从 TaskPulse 面板移除，有新记录时自动恢复显示")
+                : .failure(Refusal("这项子代理的状态已更新"))
         } else if control == .reveal {
             outcome = reveal(row)
         } else if row.agent == .codex && row.hosting == .daemon {
@@ -82,7 +86,7 @@ final class TaskController {
         } else {
             outcome = signal(control, row)
         }
-        let verb = ["interrupt": "中断", "terminate": "结束", "reveal": "打开"][control.rawValue] ?? control.rawValue
+        let verb = ["interrupt": "中断", "terminate": "结束", "reveal": "打开", "dismiss": "移除"][control.rawValue] ?? control.rawValue
         let result: ActionResult
         switch outcome {
         case .success(let detail):

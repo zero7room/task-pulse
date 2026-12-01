@@ -1,8 +1,14 @@
 import AppKit
+import TaskPulseCore
 
 @main
 enum Launcher {
     @MainActor static func main() throws {
+        let args = CommandLine.arguments
+        if args.count == 4, args[1] == "--terminal-screen", let pid = Int32(args[2]), let birth = Double(args[3]) {
+            TerminalScreenTarget.emit(pid: pid, birth: birth)
+            return
+        }
         if CommandLine.arguments.dropFirst().contains("--snapshot") {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]

@@ -6,11 +6,12 @@
     <key>CFBundleIdentifier</key><string>local.taskpulse</string>
     <key>CFBundleName</key><string>TaskPulse</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>0.3.2</string>
+    <key>CFBundleVersion</key><string>7</string>
     <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
+    <key>NSAppleEventsUsageDescription</key><string>只在你选择「原终端」时读取该会话的可见画面。</string>
     <key>NSLocalNetworkUsageDescription</key><string>TaskPulse 在局域网内提供只读服务，让配对过的 iPhone 和 Apple Watch 查看本机任务。</string>
     <key>NSBonjourServices</key><array><string>_taskpulse._tcp</string></array>
 </dict>

@@ -1,0 +1,165 @@
+import AppKit
+import Foundation
+import TaskPulseCore
+
+// PanelInteraction restricts its event monitor to the application's panel class.
+final class GlassPanel: NSPanel {}
+
+@main enum Check {
+    @MainActor static func main() async throws {
+        func row(_ id: String, _ agent: AgentKind, child: Bool = false, parent: String? = nil, waiting: Bool = false) -> TaskRow {
+            var row = TaskRow(threadId: id, turnId: id, title: id, hosting: .terminal, source: child ? "子代理" : "终端",
+                              approvalReadable: true, lastEventAt: 10, cwd: "/work", activity: "进行中", waiting: waiting,
+                              startedAt: 10, elapsedSeconds: 0)
+            row.agent = agent
+            row.isSubagent = child
+            row.parentThreadID = parent
+            return row
+        }
+        let viewport = PanelViewport(visibleFrame: CGRect(x: 1200, y: 0, width: 1512, height: 900))
+        precondition(viewport.width == 1200 && PanelViewport(visibleFrame: CGRect(x: 0, y: 0, width: 800, height: 600)).width == 784)
+        let visible = CGRect(x: 1200, y: -350, width: 800, height: 500)
+        let narrow = PanelViewport(visibleFrame: visible, rowDepth: 30)
+        let panelFrame = narrow.frame(in: visible, below: CGRect(x: 1195, y: 80, width: 20, height: 20))
+        precondition(visible.insetBy(dx: 8, dy: 8).contains(panelFrame) && narrow.height == 484)
+        precondition(PanelViewport(visibleFrame: visible, rowDepth: 0).height < narrow.height)
+        let tallScreen = CGRect(x: 0, y: 0, width: 1512, height: 920)
+        let compactFrame = PanelViewport(visibleFrame: tallScreen, rowDepth: 2).frame(in: tallScreen, below: nil)
+        let busyFrame = PanelViewport(visibleFrame: tallScreen, rowDepth: 6).frame(in: tallScreen, below: nil)
+        precondition(busyFrame.height == 820 && busyFrame.minY < compactFrame.minY && busyFrame.maxY == compactFrame.maxY)
+        let largeScreen = CGRect(x: -200, y: 0, width: 2000, height: 1300)
+        let initial = CGRect(x: 200, y: 500, width: 1000, height: 650)
+        let enlarged = PanelViewport.resizedFrame(initial, by: CGSize(width: 360, height: -400), corner: .right, in: largeScreen)
+        precondition(enlarged.width == 1360 && enlarged.height == 1050 && enlarged.maxY == initial.maxY)
+        let shrunk = PanelViewport.resizedFrame(initial, by: CGSize(width: 900, height: 600), corner: .left, in: largeScreen)
+        precondition(shrunk.width == 780 && shrunk.height == 420 && shrunk.maxX == initial.maxX && shrunk.maxY == initial.maxY)
+        let restored = PanelViewport(visibleFrame: largeScreen, rowDepth: 0, preferredSize: enlarged.size)
+        precondition(restored.width == enlarged.width && restored.height == enlarged.height)
+        print("PASS 长列表窗口限制在当前屏幕内，空列表使用更紧凑的窗口")
+        print("PASS 手动拉伸可超过自动宽高，左右角固定对边，缩小受最小宽高限制")
+        let snapshot = Snapshot(tasks: [row("a", .codex), row("b", .codex), row("c", .claude), row("g", .agy)],
+                                interrupted: [], sessionsReadable: true, daemon: "未使用", collectMs: 0)
+        let columns = AgentColumn.all(in: snapshot, now: 20)
+        let (codex, claude, agy) = (columns[0], columns[1], columns[2])
+        precondition(agy.count == 1 && agy.rows.map(\.id) == ["g"])
+        let ui = PanelInteraction()
+        ui.reconcile([codex.rows, claude.rows, agy.rows])
+        ui.move(vertical: 1); ui.move(vertical: 1)
+        precondition(ui.selected == "b")
+        ui.toggle("b"); ui.move(horizontal: 1); ui.move(horizontal: 1); ui.move(vertical: 1)
+        precondition(ui.selected == "g" && ui.expanded == ui.selected)
+        ui.reconcile([codex.rows, [], agy.rows]); ui.move(horizontal: -1)
+        precondition(ui.selected == "a")
+        ui.reconcile([[], [], []]); precondition(ui.selected == nil && ui.expanded == nil)
+        print("PASS 固定窗口宽度、三列分组、三列仅呈现活动会话、跨列选择和展开")
+
+        let space = PanelViewport(size: CGSize(width: 780, height: 420)).laneSpace
+        let even = PanelViewport.laneWidths(available: space, populated: [true, true, true])
+        precondition(space == 742 && Set(even).count == 1 && abs(even.reduce(0, +) - space) < 0.01)
+        precondition(PanelViewport.laneWidths(available: space, populated: [false, false, false]) == even)
+        let idleLane = PanelViewport.laneWidths(available: space, populated: [true, true, false])
+        precondition(idleLane[2] == PanelViewport.idleLane && idleLane[0] == idleLane[1] && idleLane[0] > even[0])
+        precondition(abs(idleLane.reduce(0, +) - space) < 0.01)
+        let cramped = PanelViewport.laneWidths(available: 556, populated: [true, false, false])
+        precondition(cramped == [PanelViewport.minimumLane, PanelViewport.minimumLane, PanelViewport.minimumLane])
+        let short = PanelViewport(size: CGSize(width: PanelViewport.minimumWidth, height: PanelViewport.minimumHeight))
+        precondition(short.compactHeight && short.metricColumns == 4 && !short.compactDetail && short.showsPulse)
+        precondition(!PanelViewport().compactHeight && PanelViewport(size: CGSize(width: 600, height: 500)).metricColumns == 2)
+        print("PASS 空列收窄、有任务的列分得余下宽度，过窄时三列等宽横向滚动，矮窗口压缩性能区")
+
+        // Quick controls: menu in every column of the minimum and narrowest panels, inline on the default wide one.
+        let inline = { (width: CGFloat) in width >= PanelViewport.inlineControlsRow }
+        precondition(!inline(PanelViewport.minimumLane) && !inline(even[0]) && !inline(idleLane[0]))
+        let wide = PanelViewport.laneWidths(available: PanelViewport().laneSpace, populated: [true, true, true])
+        precondition(inline(wide[0]) && !inline(wide[0] - PanelViewport.childIndent - 10))
+        // Header keeps the left edge; the trace is fixed at the right and shrinks on narrow panels.
+        precondition(PanelViewport().pulseWidth == 420 && short.pulseWidth == 220)
+        precondition(PanelViewport(size: CGSize(width: 620, height: 500)).pulseWidth == 180)
+        let blank = Snapshot(tasks: [], interrupted: [], sessionsReadable: true, daemon: "未使用", collectMs: 0)
+        precondition(PanelViewport.rowDepth(for: nil) == 1 && PanelViewport.rowDepth(for: blank) == 0)
+        precondition(PanelViewport.rowDepth(for: snapshot) == 2)
+        let emptyPanel = PanelViewport(visibleFrame: CGRect(x: 0, y: 0, width: 1512, height: 944),
+                                       rowDepth: PanelViewport.rowDepth(for: blank))
+        precondition(emptyPanel.width == 1200 && emptyPanel.height == PanelViewport.minimumHeight)
+        print("PASS 窄列快捷操作收为菜单、宽列内联；标题区左对齐脉冲定宽；空态使用自动最小高度")
+
+        var pointer = CGPoint(x: 5, y: 5)
+        let keys = PanelInteraction()
+        keys.pointer = { pointer }
+        keys.reconcile([codex.rows, claude.rows, agy.rows])
+        keys.move(vertical: 1)
+        precondition(keys.selected == "a" && keys.keyboardSelection)
+        // A row scrolled under the resting pointer reports hover; it must not take the selection.
+        keys.hover("b", inside: true)
+        keys.hover("a", inside: false)
+        precondition(keys.selected == "a" && keys.keyboardSelection)
+        pointer.x += 3
+        keys.hover("b", inside: true)
+        precondition(keys.selected == "b" && !keys.keyboardSelection)
+        keys.hover("b", inside: false)
+        precondition(keys.selected == nil)
+        print("PASS 方向键选中不被静止指针抢走，指针移动后由指针接管")
+
+        precondition(!keys.openConsole() && keys.consoleID == nil)
+        keys.toggle("b")
+        keys.confirming = "b"
+        precondition(!keys.openConsole() && keys.consoleID == nil)
+        keys.confirming = nil
+        precondition(keys.openConsole() && keys.consoleID == "b")
+        keys.closeDetails()
+        precondition(keys.consoleID == nil && keys.expanded == nil && keys.selected == "b")
+        print("PASS T 只在详情中且没有结束确认时打开只读终端，返回列表后终端关闭")
+
+        let tree = Snapshot(tasks: [row("nested", .codex, child: true, parent: "child"),
+            row("no-link", .codex, child: true), row("b", .codex), row("a", .codex),
+            row("child", .codex, child: true, parent: "a", waiting: true),
+            row("idle-child", .codex, child: true, parent: "idle"),
+            row("cycle", .codex, child: true, parent: "cycle")],
+            interrupted: [], sessionsReadable: true, daemon: "未使用", collectMs: 0)
+        let grouped = AgentColumn.all(in: tree, now: 20)[0]
+        let firstGroup = grouped.groups[0]
+        precondition(firstGroup.parent?.id == "a" && firstGroup.children.map(\.id) == ["child", "nested"])
+        precondition(firstGroup.waitingChildren == 1 && grouped.sections.first?.id == .waiting)
+        precondition(grouped.groupsWithoutActiveParent.map(\.id) == [.parent("idle"), .unassigned(.codex)])
+        precondition(grouped.rows.map(\.id) == ["a", "child", "nested", "b", "idle-child", "cycle", "no-link"])
+        ui.reconcile([grouped.rows])
+        ui.toggle("child")
+        ui.toggleGroup(firstGroup)
+        precondition(ui.selected == "a" && ui.expanded == nil)
+        let collapsed = grouped.visibleTasks(collapsed: ui.collapsedGroups)
+        precondition(collapsed.map(\.id) == ["a", "b", "idle-child", "cycle", "no-link"] && grouped.count == 7)
+        ui.reconcile([collapsed])
+        ui.move(vertical: 1)
+        precondition(ui.selected == "b")
+        ui.close()
+        precondition(ui.selected == nil && ui.collapsedGroups.contains(firstGroup.id))
+        ui.toggleGroup(firstGroup)
+        precondition(grouped.visibleTasks(collapsed: ui.collapsedGroups) == grouped.rows)
+        print("PASS 主代理下平铺子代理、缺失上级独立分组、收起后跳过隐藏行并保留计数")
+
+        typealias CPU = SystemResourceSampler.CPU
+        let first = CPU(busyTicks: [100, 50, 0], idle: 200)
+        precondition(CPU(busyTicks: [120, 60, 0], idle: 270).utilization(since: first) == 30)
+        precondition(first.utilization(since: first) == nil)
+        typealias IO = SystemResourceSampler.IO
+        let rates = SystemResourceSampler.diskRates([1: IO(read: 100, written: 100), 2: IO(read: 9999, written: 9999)],
+                                                    previous: [1: IO(read: 80, written: 50)], seconds: 2)
+        precondition(rates?.0 == 10 && rates?.1 == 25)
+        precondition(SystemResourceSampler.diskRates([1: IO(read: 1, written: 1)], previous: [1: IO(read: 2, written: 2)], seconds: 2) == nil)
+        let sampler = SystemResourceSampler()
+        let start = await sampler.sample()
+        precondition(start.cpu == nil && start.readRate == nil && start.writeRate == nil)
+        // macOS may return the same cached cumulative CPU ticks across short intervals.
+        var current = start
+        for _ in 0..<5 where current.cpu == nil {
+            try await Task.sleep(for: .seconds(1))
+            current = await sampler.sample()
+        }
+        precondition(current.cpu.map { (0...100).contains($0) } == true)
+        precondition((current.memoryUsed ?? 0) > 0 && (current.memoryUsed ?? 0) <= (current.memoryTotal ?? 0))
+        if let gpu = current.gpu { precondition((0...100).contains(gpu)) }
+        precondition((current.diskTotal ?? 0) > 0 && (current.diskAvailable ?? -1) >= 0)
+        print("PASS 整机性能采样、CPU 间隔、设备增减与磁盘速率")
+        print("本机 CPU \(current.cpu.map { String(format: "%.1f%%", $0) } ?? "—")，GPU \(current.gpu.map { String(format: "%.0f%%", $0) } ?? "—")，内存 \(current.memoryUsed ?? 0)/\(current.memoryTotal ?? 0)，压力 \(current.pressure ?? -1)，磁盘可用 \(current.diskAvailable ?? -1)，读写 B/s \(Int(current.readRate ?? -1))/\(Int(current.writeRate ?? -1))")
+    }
+}

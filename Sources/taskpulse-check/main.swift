@@ -157,7 +157,7 @@ func checkClassification(_ dir: URL) throws {
         let owner = LockOwner(pid: 105, executable: "/local/bin/codex", arguments: [])
         let list = summary.collect(states: [id: state], owners: [id: owner], daemon: DaemonStatus(connected: false),
                                    titles: [:], now: 200)
-        check("线程类别 \(id)", list.count == (["created", "voice"].contains(id) ? 1 : 0) && list.interrupted.isEmpty)
+        check("线程类别 \(id)", list.count == (["created", "voice", "helper", "nested"].contains(id) ? 1 : 0) && list.interrupted.isEmpty)
     }
 }
 
@@ -280,6 +280,8 @@ do {
     try checkTurnSteps(scratch)
     try checkCursor(scratch)
     try checkClaude(scratch)
+    try checkSessionConsole(scratch)
+    try checkSubagents(scratch)
     checkPairingAuthority()
     checkLocalNetwork()
     checkHTTPParser()
@@ -295,6 +297,7 @@ do {
     try checkSteps(scratch)
     try checkDesignDocs(scratch)
     try checkClaudeSteps(scratch)
+    try checkContextUsage(scratch)
     checkPanelWork()
     try checkDaemon()
 } catch { print("FAIL 读取合成夹具（\(error)）"); failed += 1 }

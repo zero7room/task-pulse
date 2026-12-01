@@ -1,5 +1,7 @@
 .PHONY: check app run install snapshot lint kit-check lan-check lan-e2e
 
+APP_BUNDLE ?= build/TaskPulse.app
+
 check: kit-check
 	swift build
 	.build/debug/taskpulse-check
@@ -25,10 +27,11 @@ lan-e2e:
 
 app:
 	swift build -c release --product TaskPulse
-	mkdir -p build/TaskPulse.app/Contents/MacOS
-	cp .build/release/TaskPulse build/TaskPulse.app/Contents/MacOS/TaskPulse
-	cp scripts/Info.plist build/TaskPulse.app/Contents/Info.plist
-	codesign --force --sign - build/TaskPulse.app
+	mkdir -p "$(APP_BUNDLE)/Contents/MacOS" "$(APP_BUNDLE)/Contents/Resources"
+	cp .build/release/TaskPulse "$(APP_BUNDLE)/Contents/MacOS/TaskPulse"
+	cp scripts/Info.plist "$(APP_BUNDLE)/Contents/Info.plist"
+	cp scripts/claude-statusline.py "$(APP_BUNDLE)/Contents/Resources/claude-statusline.py"
+	codesign --force --sign - "$(APP_BUNDLE)"
 
 run: app
 	open build/TaskPulse.app

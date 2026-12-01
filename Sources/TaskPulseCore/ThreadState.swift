@@ -4,11 +4,14 @@ public struct ThreadMetadata: Decodable {
     public let id: String
     public let cwd: String
     let threadSource: String?
-    let isSubagent: Bool
+    package let isSubagent: Bool
+    let parentThreadID: String?
+    let agentName: String?
+    private let internalAgent: Bool
     let isExec: Bool
 
-    enum CodingKeys: String, CodingKey { case id, cwd, threadSource = "thread_source", source }
-    enum SourceKey: String, CodingKey { case subagent }
+    enum CodingKeys: String, CodingKey { case id, cwd, threadSource = "thread_source", source, agentPath = "agent_path", agentNickname = "agent_nickname" }
+    enum SourceKey: String, CodingKey { case subagent, thread_spawn, parent_thread_id }
 
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -16,12 +19,18 @@ public struct ThreadMetadata: Decodable {
         cwd = try fields.decode(String.self, forKey: .cwd)
         threadSource = try fields.decodeIfPresent(String.self, forKey: .threadSource)
         let source = try? fields.nestedContainer(keyedBy: SourceKey.self, forKey: .source)
-        isSubagent = source?.contains(.subagent) == true
+        let subagent = try? source?.nestedContainer(keyedBy: SourceKey.self, forKey: .subagent)
+        isSubagent = threadSource != "guardian_review" && (threadSource == "subagent" || subagent?.contains(.thread_spawn) == true)
+        internalAgent = source?.contains(.subagent) == true && !isSubagent
+        let spawn = try? subagent?.nestedContainer(keyedBy: SourceKey.self, forKey: .thread_spawn)
+        parentThreadID = isSubagent ? (try? spawn?.decode(String.self, forKey: .parent_thread_id))?.nonempty : nil
+        let path = try fields.decodeIfPresent(String.self, forKey: .agentPath)
+        agentName = path?.split(separator: "/").last.map(String.init) ?? (try? fields.decode(String.self, forKey: .agentNickname))
         isExec = (try? fields.decode(String.self, forKey: .source)) == "exec"
     }
 
     public var isIncluded: Bool {
-        !isSubagent && ["user", "automation", "agent_created_thread", "voice_chat"].contains(threadSource)
+        !internalAgent && (isSubagent || ["user", "automation", "agent_created_thread", "voice_chat"].contains(threadSource))
     }
 }
 
@@ -33,6 +42,7 @@ public struct Turn {
     var messageFallback: String?
     var commentary: String?
     var calls: [ToolCall] = []
+    fileprivate(set) var contextUsage: ContextUsage?
     /// Recent steps of this turn only; a new turn starts with an empty buffer, and the buffer goes when the turn ends.
     public fileprivate(set) var stepBuffer = StepBuffer()
     public var steps: [Step] { stepBuffer.items }
@@ -89,6 +99,8 @@ public struct ThreadState {
             // Steps are independent of `calls`: closing the call keeps its step in the buffer.
             turn?.calls.removeAll { $0.id == id }
             turn?.record(.result, at: time, summary)
+        case let .context(usage):
+            turn?.contextUsage = usage
         case .start, .ignored:
             break
         }

@@ -15,10 +15,10 @@ struct TaskListView: View {
                 header
                 banner
                 if let snapshot = feed.snapshot {
-                    if !snapshot.sessionsReadable {
+                    if !snapshot.sessionsReadable && snapshot.tasks.isEmpty {
                         EmptyCard(title: "Mac 读不到会话记录", subtitle: "在 Mac 上检查 ~/.codex/sessions 的读取权限", symbol: "folder.badge.questionmark")
                     } else if snapshot.tasks.isEmpty {
-                        EmptyCard(title: "此刻很安静", subtitle: "在 Mac 上开始 Codex 或 Claude 任务后，会出现在这里", symbol: "waveform.path.ecg")
+                        EmptyCard(title: "此刻很安静", subtitle: "在 Mac 上开始 Codex、Claude 或 Antigravity 任务后，会出现在这里", symbol: "waveform.path.ecg")
                     } else {
                         ForEach(snapshot.orderedTasks) { task in
                             TaskCard(task: task, clock: feed.clock, frozenAt: stale ? feed.receivedAt : nil)

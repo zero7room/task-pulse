@@ -82,6 +82,13 @@ public struct TaskManagement {
         firstHost = firstHost.filter { now - $0.value.seen < 86_400 }
         let result = rows.map { row -> TaskRow in
             var row = row
+            if row.isSubagent {
+                if row.agent == .claude {
+                    row.orphanReasons = Self.orphanReasons(row, facts: nil, now: now)
+                    row.controls = Self.controls(row)
+                }
+                return row
+            }
             let key = row.threadId + "/" + row.turnId
             var takenOver = false
             if let pid = row.pid {
@@ -119,7 +126,7 @@ public struct TaskManagement {
         let quiet = now - row.lastEventAt
         if row.waiting, quiet >= waitingLimit {
             reasons.append("等你确认已 \(durationText(minutes: Int(quiet / 60)))")
-        } else if !row.waiting, quiet >= quietLimit {
+        } else if row.observesActivity, !row.waiting, quiet >= quietLimit {
             reasons.append("\(durationText(minutes: Int(quiet / 60)))没有新记录")
         }
         return reasons
@@ -127,6 +134,10 @@ public struct TaskManagement {
 
     /// Controls by host. Shared hosts (desktop app-server, app-server daemon) are never signalled.
     public static func controls(_ row: TaskRow) -> [TaskControl] {
+        if row.isSubagent {
+            return row.agent == .claude && !row.waiting && !row.orphanReasons.isEmpty ? [.dismiss] : []
+        }
+        if row.agent == .agy { return [] }
         if row.agent == .claude { return row.pid == nil ? [] : [.terminate] }
         switch row.hosting {
         case .client: return [.reveal]
@@ -166,6 +177,7 @@ extension TaskManagement {
     /// `recorded` is the PID and start time from the last collection; `live` is nil when the PID is gone.
     public static func signalRefusal(_ row: TaskRow, recorded: (pid: Int32, startedAt: TimeInterval)?,
                                      live: ProcessCheck?, uid: UInt32, ownPID: Int32) -> String? {
+        guard !row.isSubagent else { return "子代理由上级会话托管" }
         guard let pid = row.pid else { return "不知道托管这项任务的进程" }
         guard pid > 1, pid != ownPID else { return "拒绝向系统进程发信号" }
         guard let recorded, recorded.pid == pid else { return "任务信息已过期，请等面板刷新后再试" }
@@ -177,6 +189,8 @@ extension TaskManagement {
         }
         let name = (live.executable as NSString).lastPathComponent.lowercased()
         switch row.agent {
+        case .agy:
+            return "\(row.agent.displayName) 任务仅支持监听"
         case .codex:
             guard name.contains("codex") else { return "进程不是 codex" }
             guard live.holdsThreadLock else { return "进程已不再托管这条对话" }

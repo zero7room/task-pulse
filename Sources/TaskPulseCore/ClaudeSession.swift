@@ -231,10 +231,24 @@ struct ClaudeLine: Decodable {
         }
     }
     struct Message: Decodable {
+        struct Usage: Decodable {
+            let input_tokens: Int?
+            let cache_creation_input_tokens: Int?
+            let cache_read_input_tokens: Int?
+
+            var contextTokens: Int? {
+                let counts = [input_tokens, cache_creation_input_tokens, cache_read_input_tokens].compactMap { $0 }
+                guard counts.allSatisfy({ (0...Int.max / 3).contains($0) }) else { return nil }
+                let total = counts.reduce(0, +)
+                return total > 0 ? total : nil
+            }
+        }
         let blocks: [Block]
-        private enum Key: String, CodingKey { case content }
+        let usage: Usage?
+        private enum Key: String, CodingKey { case content, usage }
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: Key.self)
+            usage = try? fields.decodeIfPresent(Usage.self, forKey: .usage)
             if let text = try? fields.decode(String.self, forKey: .content) {
                 blocks = [Block(text: text)]
             } else {
@@ -301,6 +315,8 @@ public struct ClaudeTranscript: Equatable {
     public internal(set) var turn: ClaudeTurn?
     public internal(set) var aiTitle: String?
     public internal(set) var customTitle: String?
+    var contextTokens: Int?
+    var contextObservedAt: TimeInterval?
 
     public init() {}
 
@@ -316,6 +332,13 @@ public struct ClaudeTranscript: Equatable {
         }
         guard !line.isSidechain else { return }
         let time = line.timestamp ?? modifiedAt
+        if line.type == "system", line.subtype == "compact_boundary" {
+            contextTokens = nil
+            contextObservedAt = time
+        } else if line.type == "assistant", let tokens = line.message?.usage?.contextTokens {
+            contextTokens = tokens
+            contextObservedAt = time
+        }
         if line.type == "user", let position = line.turnPosition {
             let id = "\(position.promptIndex ?? 0)/\(position.turnIndex ?? 0)"
             if turn?.id != id { turn = ClaudeTurn(id: id, startedAt: time, lastEventAt: time) }
@@ -469,6 +492,7 @@ public struct ClaudeSession {
     /// The PID is alive and was born at the recorded procStart.
     public let alive: Bool
     public let transcript: ClaudeTranscript?
+    var contextReading: ClaudeContextReading?
 
     public init(record: ClaudeSessionRecord, alive: Bool, transcript: ClaudeTranscript?) {
         self.record = record
@@ -535,6 +559,15 @@ public struct ClaudeSummary {
                               elapsedSeconds: max(0, Int((now - startedAt).rounded(.down))))
             row.agent = .claude
             row.pid = record.pid
+            row.claudeSteps = turn?.steps ?? []
+            if let reading = session.contextReading,
+               reading.observedAt >= (session.transcript?.contextObservedAt ?? 0) {
+                if reading.percent != nil || reading.tokens != nil {
+                    row.contextUsage = ContextUsage(reading: reading)
+                }
+            } else if let tokens = session.transcript?.contextTokens {
+                row.contextUsage = ContextUsage(tokens: tokens)
+            }
             tasks.append(row)
         }
         // A record that disappeared or recovered no longer needs an interrupted row.

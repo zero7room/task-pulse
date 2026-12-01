@@ -7,8 +7,10 @@ import TaskPulseCore
 @Observable final class Monitor {
     private(set) var snapshot: Snapshot?
     private(set) var menu = MenuStatus(nil)
-    /// True while the panel is on screen. Hidden panels render nothing, so no timers run.
+    /// True while the panel is on screen. Task collection also runs while it is hidden.
     var panelVisible = false
+    var viewport = PanelViewport()
+    @ObservationIgnored let panelInteraction = PanelInteraction()
     /// Times of new rollout records seen in the last 90 seconds (any task). Drives the header pulse.
     private(set) var pulses: [TimeInterval] = []
     @ObservationIgnored private var lastEvents: [String: TimeInterval] = [:]
@@ -18,9 +20,8 @@ import TaskPulseCore
     /// 004: task controls check PIDs against what this collector last saw.
     @ObservationIgnored let collector: Collector
 
-    init() {
+    init(collector: Collector = Collector()) {
         let queue = DispatchQueue(label: "local.taskpulse.collect", qos: .utility)
-        let collector = Collector()
         self.collector = collector
         timer = DispatchSource.makeTimerSource(queue: queue)
         var previous: Snapshot?
@@ -32,12 +33,12 @@ import TaskPulseCore
                 guard let self else { return }
                 snapshot = next
                 recordPulses(next)
-                onSnapshotChange?()
-                let label = MenuStatus(next)
+                let label = MenuStatus(PanelPreview.liveDemo?.snapshot ?? next)
                 if menu != label {
                     menu = label
                     onMenuChange?(label)
                 }
+                onSnapshotChange?()
             }
         }
         timer.schedule(deadline: .now(), repeating: .seconds(2), leeway: .milliseconds(80))
@@ -63,10 +64,11 @@ private struct LivePanel: View {
     let monitor: Monitor
     var body: some View {
         if PanelWork.plan(panelVisible: monitor.panelVisible).buildPanelModel {
-            if let demo = PanelPreview.liveDemo { PanelView(snapshot: demo.snapshot, pulses: demo.pulses) }
-            else { PanelView(snapshot: monitor.snapshot, pulses: monitor.pulses) }
+            let demo = PanelPreview.liveDemo
+            PanelView(snapshot: demo?.snapshot ?? monitor.snapshot, pulses: demo?.pulses ?? monitor.pulses,
+                      interaction: monitor.panelInteraction, viewport: monitor.viewport)
         } else {
-            Color.clear.frame(width: 400, height: 1)
+            Color.clear.frame(width: monitor.viewport.width, height: 1)
         }
     }
 }
@@ -92,6 +94,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lan: LANService?
     /// 006: "等你确认" system notifications.
     private let notifier = WaitingNotifier()
+    private let panelSizeKey = "TaskPulsePanelSize"
+
+    private var savedPanelSize: CGSize? {
+        guard let values = UserDefaults.standard.array(forKey: panelSizeKey) as? [Double],
+              values.count == 2, values.allSatisfy({ $0.isFinite && $0 > 0 }) else { return nil }
+        return CGSize(width: values[0], height: values[1])
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let key = "NSStatusItem Preferred Position \(Self.autosaveName)"
@@ -102,30 +111,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.autosaveName = Self.autosaveName
         item.behavior = []
         item.button?.target = self
-        item.button?.action = #selector(togglePanel)
+        item.button?.action = #selector(statusItemClicked(_:))
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         item.button?.imagePosition = .imageLeading
         update(monitor.menu)
         monitor.onMenuChange = { [weak self] in self?.update($0) }
         lan = LANService()
-        lan?.update(monitor.snapshot)
+        lan?.update(monitor.snapshot?.mainSessions)
         monitor.onSnapshotChange = { [weak self] in
             guard let self else { return }
-            // 005: a hidden panel skips its model and window work; LAN and notifications always run.
+            // 005: a hidden panel skips its display model; LAN and notifications always run.
             PanelWork.perform(PanelWork.plan(panelVisible: monitor.panelVisible)) { item in
                 switch item {
-                case .pushLAN: self.lan?.update(self.monitor.snapshot)
-                case .evaluateNotifications: self.notifier.update(self.monitor.snapshot)
+                case .pushLAN: self.lan?.update(self.monitor.snapshot?.mainSessions)
+                case .evaluateNotifications: self.notifier.update(self.monitor.snapshot?.mainSessions)
                 // LivePanel builds the model from the observed snapshot under the same plan.
                 case .buildPanelModel: break
-                // Grow or shrink with the task list while keeping the top edge under the menu bar.
-                case .fitWindow: DispatchQueue.main.async { [weak self] in self?.refit() }
                 }
             }
         }
 
         panel = GlassPanel(content: LivePanel(monitor: monitor).environment(lan).environment(notifier)
             .environment(\.panelActions, actions.panelActions).environment(actions))
+        NotificationCenter.default.addObserver(self, selector: #selector(screenChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         panel.onClose = { [weak self] in self?.hide() }
+        panel.onManualResize = { [weak self] size, finished in
+            guard let self else { return }
+            monitor.viewport = PanelViewport(size: size)
+            if finished { UserDefaults.standard.set([Double(size.width), Double(size.height)], forKey: panelSizeKey) }
+        }
+        panel.onResetSize = { [weak self] in
+            guard let self else { return }
+            UserDefaults.standard.removeObject(forKey: panelSizeKey)
+            positionPanel(on: panelScreen)
+        }
 
         registerHotKey()
         // An inactive app has distributed notifications suspended by default; ask for immediate delivery.
@@ -158,9 +177,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let image = NSImage(systemSymbolName: menu.icon, accessibilityDescription: menu.accessibilityLabel)
         image?.isTemplate = true
         button.image = image
-        button.title = menu.suffix
+        let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .medium)
+        button.attributedTitle = NSAttributedString(string: menu.suffix, attributes: [.font: font])
         button.setAccessibilityLabel(menu.accessibilityLabel)
-        button.toolTip = menu.accessibilityLabel + "（⌃⌥⌘T 打开）"
+        button.toolTip = menu.accessibilityLabel + "（左键打开 · 右键菜单 · ⌃⌥⌘T）"
     }
 
     /// False when the system hid the item, e.g. behind the notch on a crowded menu bar.
@@ -177,43 +197,88 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var hiddenAt = Date.distantPast
 
+    @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
+        if let event = NSApp.currentEvent, event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
+            showStatusMenu(from: sender)
+            return
+        }
+        togglePanel()
+    }
+
+    private func showStatusMenu(from button: NSStatusBarButton) {
+        let menu = NSMenu()
+        let toggleItem = NSMenuItem(title: panel.isVisible ? "收起面板" : "打开面板", action: #selector(togglePanel), keyEquivalent: "")
+        toggleItem.target = self
+        menu.addItem(toggleItem)
+
+        if savedPanelSize != nil {
+            let resetItem = NSMenuItem(title: "恢复自动面板尺寸", action: #selector(resetPanelSizeFromMenu), keyEquivalent: "")
+            resetItem.target = self
+            menu.addItem(resetItem)
+        }
+
+        let logItem = NSMenuItem(title: "在 Finder 中查看操作日志", action: #selector(revealActionLog), keyEquivalent: "")
+        logItem.target = self
+        menu.addItem(logItem)
+
+        menu.addItem(.separator())
+        let quitItem = NSMenuItem(title: "退出 TaskPulse", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(quitItem)
+
+        item.menu = menu
+        button.performClick(nil)
+        item.menu = nil
+    }
+
+    @objc private func resetPanelSizeFromMenu() {
+        UserDefaults.standard.removeObject(forKey: panelSizeKey)
+        if panel.isVisible { positionPanel(on: panelScreen) }
+    }
+
+    @objc private func revealActionLog() {
+        let log = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/TaskPulse/actions.log")
+        if FileManager.default.fileExists(atPath: log.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([log])
+        } else {
+            let folder = log.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            NSWorkspace.shared.open(folder)
+        }
+    }
+
     @objc private func togglePanel() {
         // A click on the status item first takes key focus away from the panel and hides it.
         if panel.isVisible { hide() } else if Date().timeIntervalSince(hiddenAt) > 0.3 { show() }
     }
 
-    private func refit() {
-        // The panel follows its own content with the top edge fixed; this only catches up
-        // if a height report is still pending.
-        guard panel.isVisible else { return }
-        panel.fit()
-    }
     @objc private func showFromElsewhere() { show() }
     @objc private func hideFromElsewhere() { hide() }
 
     func show() {
         guard !panel.isVisible else { return }
-        // The hidden panel renders nothing; switch the content on first and position the window
-        // on the next run-loop turn, once it has its real height (otherwise it is measured empty).
+        positionPanel(on: panelScreen)
         monitor.panelVisible = true
         DispatchQueue.main.async { [weak self] in self?.present() }
     }
 
+    private var panelScreen: NSScreen { item.button?.window?.screen ?? NSScreen.main ?? NSScreen.screens[0] }
+
+    @objc private func screenChanged() {
+        guard monitor.panelVisible else { return }
+        positionPanel(on: panelScreen)
+    }
+
+    private func positionPanel(on screen: NSScreen) {
+        let visible = screen.visibleFrame
+        let snapshot = PanelPreview.liveDemo?.snapshot ?? monitor.snapshot
+        monitor.viewport = PanelViewport(visibleFrame: visible, rowDepth: PanelViewport.rowDepth(for: snapshot),
+                                         preferredSize: savedPanelSize)
+        let anchor = itemVisible ? item.button?.window?.frame : nil
+        panel.setFrame(monitor.viewport.frame(in: visible, below: anchor), display: true)
+    }
+
     private func present() {
         guard monitor.panelVisible else { return }
-        panel.fit()
-        let size = panel.frame.size
-        let screen = item.button?.window?.screen ?? NSScreen.main ?? NSScreen.screens[0]
-        let visible = screen.visibleFrame
-        var origin: NSPoint
-        if itemVisible, let anchor = item.button?.window?.frame {
-            // Centered under the status item, kept inside the screen.
-            origin = NSPoint(x: anchor.midX - size.width / 2, y: anchor.minY - 6 - size.height)
-        } else {
-            origin = NSPoint(x: visible.maxX - size.width - 10, y: visible.maxY - 6 - size.height)
-        }
-        origin.x = min(max(origin.x, visible.minX + 8), visible.maxX - size.width - 8)
-        panel.setFrameOrigin(origin)
         panel.alphaValue = 0
         // Never activate TaskPulse: the panel is non-activating, so it takes key focus for Esc
         // and arrow keys while the user's current app stays frontmost.
@@ -260,28 +325,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 /// Borderless dark glass panel with continuous corners. Takes key focus so Esc closes it.
 final class GlassPanel: NSPanel {
     var onClose: (() -> Void)?
-    private let hosting: PanelHostingView
-    /// Height the content last asked for.
-    private var wantedHeight: CGFloat = 0
-
+    var onManualResize: ((CGSize, Bool) -> Void)?
+    var onResetSize: (() -> Void)?
     init<Content: View>(content: Content) {
-        // The content reports its own height, so the window follows rows that expand in place.
-        let relay = HeightRelay()
-        // It is pinned to the top of the hosting view, so it never shifts when the two sizes
-        // differ for a moment, and the report is handled at once, not on a later run-loop turn:
-        // the window frame and the new layout then reach the screen in the same commit.
-        // fixedSize: the content is always measured at its own ideal height, never stretched to
-        // the window, so the report cannot echo the window height back (no feedback loop).
-        hosting = PanelHostingView(rootView: AnyView(content
-            .fixedSize(horizontal: false, vertical: true)
-            .background(GeometryReader { proxy in
-                Color.clear.preference(key: PanelHeightKey.self, value: proxy.size.height)
-            })
-            .onPreferenceChange(PanelHeightKey.self) { height in relay.onChange?(height) }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)))
+        let bounds = NSRect(x: 0, y: 0, width: PanelViewport.preferredWidth, height: PanelViewport.preferredHeight)
+        let hosting = NSHostingView(rootView: content)
         hosting.sizingOptions = []
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200),
-                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        super.init(contentRect: bounds, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         isFloatingPanel = true
         level = .statusBar
         hasShadow = true
@@ -292,7 +342,7 @@ final class GlassPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         appearance = NSAppearance(named: .darkAqua)
 
-        let glass = NSVisualEffectView()
+        let glass = NSVisualEffectView(frame: bounds)
         glass.material = .hudWindow
         glass.blendingMode = .behindWindow
         glass.state = .active
@@ -304,7 +354,7 @@ final class GlassPanel: NSPanel {
 
         // Obsidian tint (canvasTop → canvasBottom) keeps text contrast steady over bright
         // wallpapers while the blur behind it still lets a little of the desktop through.
-        let tint = NSView()
+        let tint = NSView(frame: bounds)
         tint.wantsLayer = true
         let wash = CAGradientLayer()
         wash.colors = [NSColor(srgbRed: 0.062, green: 0.066, blue: 0.078, alpha: 0.76).cgColor,
@@ -312,28 +362,19 @@ final class GlassPanel: NSPanel {
         wash.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
         wash.frame = tint.bounds
         tint.layer?.addSublayer(wash)
-        tint.translatesAutoresizingMaskIntoConstraints = false
-        hosting.translatesAutoresizingMaskIntoConstraints = false
+        tint.autoresizingMask = [.width, .height]
+        hosting.frame = glass.bounds
+        hosting.autoresizingMask = [.width, .height]
         glass.addSubview(tint)
         glass.addSubview(hosting)
-        NSLayoutConstraint.activate([
-            tint.leadingAnchor.constraint(equalTo: glass.leadingAnchor),
-            tint.trailingAnchor.constraint(equalTo: glass.trailingAnchor),
-            tint.topAnchor.constraint(equalTo: glass.topAnchor),
-            tint.bottomAnchor.constraint(equalTo: glass.bottomAnchor),
-            hosting.leadingAnchor.constraint(equalTo: glass.leadingAnchor),
-            hosting.trailingAnchor.constraint(equalTo: glass.trailingAnchor),
-            hosting.topAnchor.constraint(equalTo: glass.topAnchor),
-            hosting.bottomAnchor.constraint(equalTo: glass.bottomAnchor),
-        ])
-        contentView = glass
-        relay.onChange = { [weak self] height in
-            guard let self else { return }
-            wantedHeight = height
-            // Inside a layout pass the frame is changed right after it (see afterLayout).
-            if !hosting.inLayout { followContent() }
+        for corner in [PanelViewport.Corner.left, .right] {
+            let grip = PanelResizeGrip(corner: corner)
+            let left = corner == .left
+            grip.frame = NSRect(x: left ? 4 : bounds.width - 24, y: 4, width: 20, height: 20)
+            grip.autoresizingMask = [left ? .maxXMargin : .minXMargin, .maxYMargin]
+            glass.addSubview(grip)
         }
-        hosting.afterLayout = { [weak self] in self?.followContent() }
+        contentView = glass
         // TASKPULSE_UI_SHOT=<file prefix>: writes the panel's own drawing (without the desktop
         // blur behind it) to <prefix>-<n>.png every 4 seconds while open. For checking the live
         // panel where screen recording is not permitted.
@@ -349,78 +390,99 @@ final class GlassPanel: NSPanel {
         }
     }
 
-    /// Sets the window to the height the content asked for, top edge fixed. A row that
-    /// expands animates its own height frame by frame (RevealLayout), so this runs once per
-    /// frame of that animation and the window grows with the content.
-    private func followContent() {
-        let height = max(60, wantedHeight.rounded(.up))
-        guard isVisible, wantedHeight > 1, abs(frame.height - height) > 0.5 else { return }
-        setFrame(NSRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height), display: false)
-        relayout()
-    }
-
-    /// Lays the content out at the window's current size. A frame change made inside a layout
-    /// pass is not guaranteed a second pass, which left stale content on screen; so force one,
-    /// right away when possible, otherwise as soon as the current pass ends.
-    private func relayout() {
-        if hosting.inLayout {
-            DispatchQueue.main.async { [weak self] in self?.relayout() }
-            return
-        }
-        hosting.needsLayout = true
-        contentView?.layoutSubtreeIfNeeded()
-        displayIfNeeded()
-    }
-
-    /// Self-heal: if the window, the hosting view and the content disagree on height, fix it.
-    /// Called on every snapshot change while visible.
-    func reconcile() {
-        guard isVisible else { return }
-        let height = max(60, wantedHeight.rounded(.up))
-        if wantedHeight > 1, abs(frame.height - height) > 0.5 { followContent(); return }
-        if abs(hosting.frame.height - (contentView?.bounds.height ?? hosting.frame.height)) > 0.5 { relayout() }
-    }
-
     override var canBecomeKey: Bool { true }
     override func cancelOperation(_ sender: Any?) { onClose?() }
     override func resignKey() {
         super.resignKey()
         onClose?()
     }
+}
 
-    /// Size the window to the SwiftUI content.
-    func fit() {
-        // On screen the content's own report is authoritative and the top edge stays put.
-        if isVisible { reconcile(); return }
-        // Measure with the hosting view's size constraints on, then drop them again: left on,
-        // they are recomputed on every clock tick of the open panel (a quarter of its CPU).
-        hosting.sizingOptions = [.intrinsicContentSize]
-        hosting.layoutSubtreeIfNeeded()
-        let size = hosting.fittingSize
-        hosting.sizingOptions = []
-        setContentSize(NSSize(width: 400, height: max(60, size.height)))
+/// The lower corners resize the borderless panel while keeping its top edge fixed.
+/// Double-click or the right-click menu returns to the automatic size.
+final class PanelResizeGrip: NSView {
+    private let corner: PanelViewport.Corner
+    private var drag: (frame: CGRect, pointer: CGPoint, visible: CGRect)?
+    private var changed = false
+    /// Brightens the grip under the pointer and while dragging; redraws only on change.
+    private var lit = false { didSet { if oldValue != lit { needsDisplay = true } } }
+
+    init(corner: PanelViewport.Corner) {
+        self.corner = corner
+        super.init(frame: .zero)
+        toolTip = "拖动调整面板大小；双击或右键恢复自动尺寸"
+        setAccessibilityLabel(corner == .left ? "左下角调整面板大小" : "右下角调整面板大小")
+        let options = NSMenu()
+        let reset = NSMenuItem(title: "恢复自动尺寸", action: #selector(resetSize), keyEquivalent: "")
+        reset.target = self
+        options.addItem(reset)
+        menu = options
     }
-}
 
-/// Tells the panel when a layout pass has finished, so a height change found during the
-/// pass is applied before anything is drawn.
-private final class PanelHostingView: NSHostingView<AnyView> {
-    private(set) var inLayout = false
-    var afterLayout: (() -> Void)?
+    required init?(coder: NSCoder) { nil }
 
-    override func layout() {
-        inLayout = true
-        super.layout()
-        inLayout = false
-        afterLayout?()
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func resetCursorRects() {
+        if #available(macOS 15.0, *) {
+            addCursorRect(bounds, cursor: .frameResize(position: corner == .left ? .bottomLeft : .bottomRight,
+                                                       directions: .all))
+        } else {
+            addCursorRect(bounds, cursor: .crosshair)
+        }
     }
-}
 
-private final class HeightRelay {
-    var onChange: ((CGFloat) -> Void)?
-}
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                       owner: self, userInfo: nil))
+    }
 
-private struct PanelHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+    override func mouseEntered(with event: NSEvent) { lit = true }
+    override func mouseExited(with event: NSEvent) { if drag == nil { lit = false } }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let lines = NSBezierPath()
+        for offset: CGFloat in [5, 9] {
+            let x: CGFloat = corner == .left ? 5 : bounds.width - 5
+            lines.move(to: CGPoint(x: x, y: 5 + offset))
+            lines.line(to: CGPoint(x: x + (corner == .left ? offset : -offset), y: 5))
+        }
+        NSColor.white.withAlphaComponent(lit ? 0.72 : 0.36).setStroke()
+        lines.lineWidth = lit ? 1.5 : 1
+        lines.lineCapStyle = .round
+        lines.stroke()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 {
+            drag = nil
+            resetSize()
+            return
+        }
+        guard let window, let visible = window.screen?.visibleFrame else { return }
+        drag = (window.frame, window.convertPoint(toScreen: event.locationInWindow), visible)
+        changed = false
+        lit = true
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let drag, let panel = window as? GlassPanel else { return }
+        let point = panel.convertPoint(toScreen: event.locationInWindow)
+        let movement = CGSize(width: point.x - drag.pointer.x, height: point.y - drag.pointer.y)
+        let frame = PanelViewport.resizedFrame(drag.frame, by: movement, corner: corner, in: drag.visible)
+        guard panel.frame != frame else { return }
+        changed = true
+        panel.onManualResize?(frame.size, false)
+        panel.setFrame(frame, display: true)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        drag = nil
+        if changed, let panel = window as? GlassPanel { panel.onManualResize?(panel.frame.size, true) }
+        changed = false
+        lit = bounds.contains(convert(event.locationInWindow, from: nil))
+    }
+
+    @objc private func resetSize() { (window as? GlassPanel)?.onResetSize?() }
 }

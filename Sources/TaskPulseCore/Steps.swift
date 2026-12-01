@@ -1,14 +1,13 @@
 import Foundation
 
 /// The five kinds of step recorded for the current Codex turn.
-public enum StepKind: String, CaseIterable, Encodable {
+public enum StepKind: String, CaseIterable, Codable {
     case toolCall, command, fileChange, commentary, result
 }
 
 /// One step of the current turn. Text is a single line, already cut to `textLimit` characters.
-/// Steps live in memory only; they are never written to disk or sent to paired devices.
-/// They are encoded only into the local `--snapshot` JSON, as exactly `kind`, `at` and `text`.
-public struct Step: Equatable, Encodable {
+/// Local display and snapshot fields. Paired devices receive only the task's current activity.
+public struct Step: Equatable, Codable {
     enum CodingKeys: String, CodingKey { case kind, at, text }
 
     /// Maximum characters of `text`, the trailing "…" included.
@@ -17,7 +16,7 @@ public struct Step: Equatable, Encodable {
     public let at: TimeInterval
     public let text: String
 
-    init(kind: StepKind, at: TimeInterval, text: String) {
+    package init(kind: StepKind, at: TimeInterval, text: String) {
         self.kind = kind
         self.at = at
         self.text = Self.clip(text)

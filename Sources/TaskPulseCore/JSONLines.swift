@@ -63,17 +63,22 @@ public struct RolloutReader {
     public private(set) var state: ThreadState?
     private var stamp: FileStamp?
     private var cursor = LineCursor()
+    private var deferred = false
     public var offset: UInt64 { cursor.offset }
     /// Cumulative bytes read from rollout files by this reader, cold-start scans included; survives resets.
     public private(set) var bytesRead: UInt64 = 0
     public init() {}
 
-    public mutating func update(from url: URL, expectedID: String? = nil, allowColdStart: Bool = true) throws {
+    public mutating func update(from url: URL, expectedID: String? = nil, allowColdStart: Bool = true,
+                                includingSubagents: Bool = true, onlySubagents: Bool = false) throws {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         let current = try FileStamp(file)
         let end = try file.seekToEnd()
-        if stamp != current || end < offset || state == nil {
+        func shouldRead(_ meta: ThreadMetadata) -> Bool {
+            meta.isIncluded && (meta.isSubagent ? includingSubagents : !onlySubagents)
+        }
+        if stamp != current || end < offset || state == nil || (deferred && state.map { shouldRead($0.meta) } == true) {
             guard allowColdStart else { return }
             let total = bytesRead
             self = RolloutReader()
@@ -83,13 +88,15 @@ public struct RolloutReader {
             guard header.type == "session_meta" else { return }
             state = ThreadState(meta: header.payload)
             guard expectedID == nil || expectedID == header.payload.id else { return }
-            if header.payload.isIncluded {
+            deferred = !shouldRead(header.payload)
+            if !deferred {
                 cursor.offset = try Self.replayOffset(file, from: UInt64(line.count + 1), through: end,
                                                       counting: &bytesRead)
             }
             stamp = current
         }
-        guard let meta = state?.meta, meta.isIncluded, expectedID == nil || expectedID == meta.id else { return }
+        guard let meta = state?.meta, expectedID == nil || expectedID == meta.id else { return }
+        guard shouldRead(meta) else { deferred = true; return }
         let decoder = JSONDecoder()
         let before = cursor.bytesRead
         defer { bytesRead += cursor.bytesRead - before }

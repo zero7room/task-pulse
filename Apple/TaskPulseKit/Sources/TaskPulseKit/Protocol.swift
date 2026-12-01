@@ -23,7 +23,7 @@ public enum PulseProtocol {
 /// No process ids and no controls: the protocol is read-only.
 public struct WireTask: Codable, Identifiable, Equatable, Sendable {
     public let id: String
-    /// "codex" or "claude". Older Macs omit it; it then reads as "codex".
+    /// Agent identifier. Older Macs omit it; it then reads as "codex".
     public let agent: String
     public let title: String
     public let source: String
@@ -72,7 +72,7 @@ public struct WireTask: Codable, Identifiable, Equatable, Sendable {
         orphanReasons = try c.decodeIfPresent([String].self, forKey: .orphanReasons) ?? []
     }
 
-    public var agentName: String { agent == "claude" ? "Claude" : "Codex" }
+    public var agentName: String { agent == "agy" ? "Antigravity" : agent.capitalized }
 
     /// Where the user has to go back to when this task waits.
     public var returnHint: String {

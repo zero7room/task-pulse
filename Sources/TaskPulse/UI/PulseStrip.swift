@@ -13,6 +13,7 @@ struct PulseStrip: View {
     static let window: TimeInterval = 60
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         VStack(spacing: 3) {
             Group {
                 // With no beats in memory the line is flat, so there is nothing to move.
@@ -24,7 +25,7 @@ struct PulseStrip: View {
                     }
                 }
             }
-            .frame(height: 30)
+            .frame(height: 28)
             .onChange(of: pulses.last) { arrivedAt = Date().timeIntervalSince1970 }
             HStack {
                 Text(verbatim: "60 秒前")
@@ -34,6 +35,10 @@ struct PulseStrip: View {
             .font(.system(size: 9, weight: .medium))
             .foregroundStyle(Theme.faint)
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(shape.fill(Theme.well.opacity(0.75)))
+        .overlay(shape.strokeBorder(Theme.surfaceBorder, lineWidth: 1))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: pulses.isEmpty ? "最近没有新记录" : "最近 60 秒有新记录"))
     }

@@ -1,5 +1,5 @@
 /// 005: what one snapshot change does, depending on whether the panel is on screen.
-/// A hidden panel renders nothing, so building its model and fitting its window are skipped;
+/// A hidden panel renders nothing, so building its model is skipped;
 /// the LAN push and the notification decision run every round regardless of the panel.
 
 /// One piece of work done after a snapshot change. Cases are listed in execution order.
@@ -10,19 +10,15 @@ public enum PanelWorkItem: String, CaseIterable, Sendable {
     case evaluateNotifications
     /// Build the panel's display model (`PanelModel`) for rendering.
     case buildPanelModel
-    /// Resize the panel window to its content.
-    case fitWindow
 }
 
 /// Which work items run this round.
 public struct PanelWorkPlan: Equatable, Sendable {
-    public var fitWindow: Bool
     public var buildPanelModel: Bool
     public var pushLAN: Bool
     public var evaluateNotifications: Bool
 
-    public init(fitWindow: Bool, buildPanelModel: Bool, pushLAN: Bool, evaluateNotifications: Bool) {
-        self.fitWindow = fitWindow
+    public init(buildPanelModel: Bool, pushLAN: Bool, evaluateNotifications: Bool) {
         self.buildPanelModel = buildPanelModel
         self.pushLAN = pushLAN
         self.evaluateNotifications = evaluateNotifications
@@ -33,7 +29,6 @@ public struct PanelWorkPlan: Equatable, Sendable {
         case .pushLAN: pushLAN
         case .evaluateNotifications: evaluateNotifications
         case .buildPanelModel: buildPanelModel
-        case .fitWindow: fitWindow
         }
     }
 
@@ -44,8 +39,7 @@ public struct PanelWorkPlan: Equatable, Sendable {
 public enum PanelWork {
     /// Plan for one snapshot change.
     public static func plan(panelVisible: Bool) -> PanelWorkPlan {
-        PanelWorkPlan(fitWindow: panelVisible, buildPanelModel: panelVisible,
-                      pushLAN: true, evaluateNotifications: true)
+        PanelWorkPlan(buildPanelModel: panelVisible, pushLAN: true, evaluateNotifications: true)
     }
 
     /// Runs `action` once for every included item, in `PanelWorkItem` order.

@@ -88,6 +88,18 @@ package struct OpenThreadFiles {
         }
     }
 
+    /// A shared host can keep a delegated rollout open without a separate thread writer lock.
+    package var otherRollouts: [String: [URL]] {
+        var byID: [String: [URL]] = [:]
+        for url in rollouts {
+            let stem = url.deletingPathExtension().lastPathComponent
+            guard stem.hasPrefix("rollout-") else { continue }
+            let id = String(stem.split(separator: "_", maxSplits: 1).first?.suffix(36) ?? "")
+            if UUID(uuidString: id) != nil, !ids.contains(id) { byID[id, default: []].append(url) }
+        }
+        return byID
+    }
+
     package func rollouts(for id: String) -> [URL] {
         rollouts.filter { $0.lastPathComponent.contains(id) }
     }
