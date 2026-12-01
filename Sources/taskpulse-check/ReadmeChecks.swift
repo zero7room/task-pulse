@@ -68,4 +68,23 @@ func checkReadme() throws {
     let log = section("## 操作日志")
     check("README 写明操作日志的文件位置", has(log, ["~/Library/Logs/TaskPulse/actions.log", "refused"]))
     check("README 不写费用和限额", !text.contains("费用") && !text.contains("限额"))
+
+    let panel = section("### 任务面板和本机性能")
+    check("README 说明任务面板实时搜索（/、⌘F）、「仅看需关注」筛选与 Esc 逐层返回",
+          has(panel, ["实时搜索", "仅看需关注", "/", "⌘F", "Esc", "清空筛选", "不影响菜单栏"]))
+    check("README 说明详情卡片实时显示最近记录时间与可复制的会话标识",
+          has(panel, ["最近", "刚刚有新记录", "N 分钟前有新记录", "durationText", "会话", "复制"]))
+
+    let console = section("### 会话的只读终端")
+    check("README 说明只读终端按消息类型筛选与关键字搜索，且仅过滤内存中的最近 100 条记录",
+          has(console, ["输入", "回复", "工具", "输出", "状态", "关键字搜索", "最近 100 条", "不产生额外磁盘读取", "复制"]))
+
+    let agy = section("### Antigravity")
+    check("README 计数口径写明 Antigravity 宿主退出进入异常中断区与 10 分钟规则",
+          has(counting, ["### Antigravity"])
+          && has(agy, ["宿主进程意外退出", "异常中断", "10 分钟", "重新持锁", "空闲"]))
+
+    check("README 说明四类系统通知、独立开关与点击通知打开面板聚焦对应任务",
+          has(notify, ["等你确认", "可能被遗忘", "本轮结束", "异常中断", "四个独立开关", "不补发历史事件",
+                       "点击", "聚焦展开"]))
 }

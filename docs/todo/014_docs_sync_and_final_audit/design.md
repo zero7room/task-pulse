@@ -1,6 +1,6 @@
 # 014 文档对齐、README 行为校验与终检收口
 
-状态：进行中
+状态：已放行
 
 **目标**　将 008–013 新增的全部用户可见行为同步写入 `README.md` 与相关设计文档，在 `ReadmeChecks.swift` 增加对应自动化校验，更新 005 中已落地的 `lastEvent` 状态，并对全局交互控件的无障碍标签做最后一次查漏补缺，确保长期目标 C1–C7 全部有硬证据收口。
 
@@ -39,3 +39,4 @@
 ## 进展
 
 - 2026-12-01　立项，作为 Wave 3 收口需求，完成后满足长期目标 C7。
+- 2026-12-01　完成 014 文档对齐与终检收口：同步 `README.md`（面板实时搜索 `/` / `⌘F`、「仅看需关注」筛选、逐层 `Esc`、详情「最近」时间与「会话」标识复制；只读终端按类型筛选与关键字搜索；Antigravity 宿主退出 10 分钟异常中断规则；完整四类系统通知、独立开关与点击通知直达任务，保留全部既有关键词且不含禁用词）；更新 `docs/todo/005_panel_hierarchy/design.md` 的 `lastEvent` 行现状与进展；在 `Sources/taskpulse-check/ReadmeChecks.swift` 保留全部 10 项既有检查并新增 5 项行为断言；抽检 `NotificationFooter`、`PanelView`、`TaskRowView`、`SessionConsoleView` 交互控件均已具备完整中文 `.accessibilityLabel`；沙箱内 `swiftc -warnings-as-errors` 实跑 `ReadmeChecks` + `DesignDocChecks` 共 22 项全部 PASS（0 FAIL，零警告）。

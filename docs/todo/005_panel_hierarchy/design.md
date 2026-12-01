@@ -60,7 +60,7 @@
 | `cwd` | 完整工作目录，家目录写成 `~` | `ThreadMetadata.cwd` | `ClaudeSessionRecord.cwd` | 现有 |
 | `process` | 托管进程「PID · 托管方式」 | 持锁进程 `LockOwner.pid` | 会话记录 `ClaudeSessionRecord.pid` | 现有：`TaskRow.pid`；不知道进程时不显示 |
 | `approvalReadable` | 「此任务的命令审批状态无法读取」提示 | 守护进程已连接或为 `codex exec` 时可读 | 始终可读 | 现有：`TaskRow.approvalReadable` |
-| `lastEvent` | 最近一条记录距今多久，例如「3 分钟前有新记录」 | `Turn.lastEventAt` | `ClaudeTurn.lastEventAt` | 待新增：文字经过 `durationText` |
+| `lastEvent` | 最近一条记录距今多久，例如「3 分钟前有新记录」 | `Turn.lastEventAt` | `ClaudeTurn.lastEventAt` | 现有：`PanelRow.lastEvent`，详情卡片实时刷新，文字经过 `durationText` |
 | `recentSteps` | 本轮活动，默认展示最近六条，可切到同轮更早的记录 | rollout 记录 | transcript 记录 | 现有，随采集快照刷新 |
 | `controls` | 可用操作：打开、中断、结束（结束需二次确认） | `TaskManagement.controls` | `TaskManagement.controls` | 现有：`TaskRow.controls`，规则与 004 相同 |
 
@@ -106,3 +106,4 @@
 - 2026-11-26　新增 `TaskPulseCore/PanelWork.swift`（`PanelWork.plan(panelVisible:)` 给出每轮快照变化后的工作计划，`PanelWork.perform` 按计划执行，`PanelWorkTally` 统计次数）；`TaskPulseApp.swift` 的 `onSnapshotChange` 与 `LivePanel` 改按计划执行：面板收起时跳过窗口调整和展示模型构建，局域网推送与通知判定每轮照常执行，用户可见行为不变。新增 9 项检查（`checkPanelWork`），make check 393 项通过。
 - 2026-11-27　第二版视觉与交互（只改 Mac UI，分组和排序规则不变）。尺寸相关判断集中到 `PanelViewport`：空列收窄为 `idleLane`，余下宽度给有任务的列；三列都空时只显示一条说明；矮窗口压缩性能区。等你确认的列标题计数变为琥珀色，组标题按分组着色。方向键选中时行带描边，静止指针不抢选中。详情按 T 打开只读终端；返回列表时性能采样不再重启。终端向上滚动时暂停跟随（macOS 15+）。缩放手柄使用系统缩放光标，悬停时高亮，双击恢复自动尺寸。`scripts/checks/BoardChecks.swift` 新增列宽、指针接管与 T 键检查；`--render-preview` 新增 `board-short`、`board-wide`、`keyboard` 三张图。本条写入时尚未在本机运行 make check / make lint；仓库所有者随后复验通过。
 - 2026-11-27　验收修正。行内快捷操作不再浮在行右下角：行宽不小于 `PanelViewport.inlineControlsRow`（340 点）时，内联在活动行末尾，有操作的行固定预留按钮高度；更窄时收为标题行预留槽位里的「⋯」菜单，元信息行同步留出该列。标题区改为左对齐，脉冲在右侧固定宽 `pulseWidth`。自动高度的行深计算移到 `PanelViewport.rowDepth(for:)`，应用和预览共用；空态、不可读、加载三张预览按自动尺寸渲染。新增预览 `hover-narrow`（238 点列）。本条写入时尚未运行检查。
+- 2026-12-01　010 已补齐展开区 `lastEvent`（`PanelRow.lastEvent` 与详情卡片实时刷新，文字经过 `durationText`），同步更新展开区字段表现状列。
