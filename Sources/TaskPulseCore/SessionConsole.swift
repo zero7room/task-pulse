@@ -2,10 +2,57 @@ import Darwin
 import Foundation
 
 package struct ConsoleLine: Identifiable, Equatable {
-    package enum Kind: String { case input, reply, command, output, notice }
+    package enum Kind: String, CaseIterable, Hashable { case input, reply, command, output, notice }
     package let id: Int
     package let kind: Kind
     package let text: String
+
+    package init(id: Int, kind: Kind, text: String) {
+        self.id = id
+        self.kind = kind
+        self.text = text
+    }
+}
+
+/// Pure in-memory filter for read-only session console lines.
+package struct ConsoleFilter: Equatable {
+    package var kinds: Set<ConsoleLine.Kind> = []
+    package var query: String = ""
+
+    package var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    package var isActive: Bool { !kinds.isEmpty || !trimmedQuery.isEmpty }
+
+    package init(kinds: Set<ConsoleLine.Kind> = [], query: String = "") {
+        self.kinds = kinds
+        self.query = query
+    }
+
+    package mutating func toggle(_ kind: ConsoleLine.Kind) {
+        if kinds.contains(kind) {
+            kinds.remove(kind)
+        } else {
+            kinds.insert(kind)
+            if kinds.count == ConsoleLine.Kind.allCases.count {
+                kinds.removeAll()
+            }
+        }
+    }
+
+    package mutating func clear() {
+        kinds.removeAll()
+        query = ""
+    }
+
+    package func matches(_ line: ConsoleLine) -> Bool {
+        if !kinds.isEmpty, !kinds.contains(line.kind) { return false }
+        let needle = trimmedQuery
+        if !needle.isEmpty, !line.text.localizedCaseInsensitiveContains(needle) { return false }
+        return true
+    }
+
+    package func apply(to lines: [ConsoleLine]) -> [ConsoleLine] {
+        isActive ? lines.filter(matches) : lines
+    }
 }
 
 /// One selected session. A cold read, an append burst and the displayed history are all bounded.

@@ -84,12 +84,15 @@ struct SessionConsoleView: View {
     @State private var original = false
     @State private var screen = ""
     @State private var copied = false
+    @State private var filter = ConsoleFilter()
     private struct Source: Hashable { let url: URL?; let original: Bool; let exclusive: Bool; let birth: TimeInterval? }
     @State private var sourceName = "会话记录"
     @Environment(\.panelLive) private var live
 
+    private var visibleLines: [ConsoleLine] { filter.apply(to: lines) }
+
     private var hasCopyableOutput: Bool {
-        original ? !screen.isEmpty : !lines.isEmpty
+        original ? !screen.isEmpty : !visibleLines.isEmpty
     }
 
     var body: some View {
@@ -138,6 +141,10 @@ struct SessionConsoleView: View {
             .padding(.leading, 12).padding(.trailing, 16)
             .frame(height: 44)
             Hairline()
+            if !original {
+                filterBar
+                Hairline()
+            }
             ScrollViewReader { proxy in
                 ZStack(alignment: .bottomTrailing) {
                     ScrollView {
@@ -159,9 +166,12 @@ struct SessionConsoleView: View {
                                     }
                                 }
                                 .padding(.vertical, 8)
-                            }
-                            ForEach(lines) { line in
-                                consoleRow(line).id(line.id)
+                            } else if visibleLines.isEmpty {
+                                emptyMatchView
+                            } else {
+                                ForEach(visibleLines) { line in
+                                    consoleRow(line).id(line.id)
+                                }
                             }
                             Color.clear.frame(height: 1).id("bottom")
                         }
@@ -171,14 +181,14 @@ struct SessionConsoleView: View {
                     .font(.system(size: 12, design: .monospaced))
                     .background(Color.black.opacity(0.42))
                     .modifier(FollowTail(following: $following))
-                    .onChange(of: lines.last?.id) { _, _ in if following { proxy.scrollTo("bottom", anchor: .bottom) } }
+                    .onChange(of: visibleLines.last?.id) { _, _ in if following { proxy.scrollTo("bottom", anchor: .bottom) } }
                     .onChange(of: following) { _, value in
                         if value {
                             withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo("bottom", anchor: .bottom) }
                         }
                     }
 
-                    if !original && !following && !lines.isEmpty {
+                    if !original && !following && !visibleLines.isEmpty {
                         JumpToBottomButton {
                             following = true
                             withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo("bottom", anchor: .bottom) }
@@ -191,6 +201,7 @@ struct SessionConsoleView: View {
             }
             .frame(maxHeight: .infinity)
         }
+        .onChange(of: row.id) { _, _ in filter.clear() }
         .task(id: Source(url: row.transcriptURL, original: original, exclusive: exclusiveHost, birth: row.hostStartedAt)) {
             guard live else { return }
             lines = []
@@ -240,12 +251,90 @@ struct SessionConsoleView: View {
         }
     }
 
+    private var filterBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 4) {
+                ConsoleFilterPill(title: "全部", tint: Theme.ink, selected: filter.kinds.isEmpty,
+                                  accessibility: "全部类型", helpText: "显示全部类型的记录") {
+                    filter.kinds.removeAll()
+                }
+                ForEach(ConsoleLine.Kind.allCases, id: \.self) { kind in
+                    let name = label(kind)
+                    ConsoleFilterPill(title: name, tint: tint(kind), selected: filter.kinds.contains(kind),
+                                      accessibility: "筛选\(name)类型", helpText: "按「\(name)」类型筛选") {
+                        filter.toggle(kind)
+                    }
+                }
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 5) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(filter.trimmedQuery.isEmpty ? Theme.tertiary : Theme.ink)
+                TextField("搜索当前记录…", text: $filter.query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.ink)
+                    .accessibilityLabel(Text(verbatim: "搜索当前记录"))
+                if !filter.query.isEmpty {
+                    Button {
+                        filter.query = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                    .pointingHand()
+                    .help("清空搜索关键词")
+                    .accessibilityLabel(Text(verbatim: "清空搜索关键词"))
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(minWidth: 160, maxWidth: 220, minHeight: 22, maxHeight: 22)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.well))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(filter.trimmedQuery.isEmpty ? Theme.hairline : Theme.hairlineStrong, lineWidth: 1))
+
+            if filter.isActive {
+                Text(verbatim: "\(visibleLines.count)/\(lines.count)")
+                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(visibleLines.isEmpty ? Theme.amber : Theme.secondary)
+                    .fixedSize()
+                    .accessibilityLabel(Text(verbatim: "命中 \(visibleLines.count) 条，共 \(lines.count) 条"))
+                ConsoleFilterClearButton {
+                    filter.clear()
+                }
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 16)
+        .frame(height: 32)
+        .background(Color.black.opacity(0.24))
+    }
+
+    private var emptyMatchView: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "line.3.horizontal.decrease.circle")
+                .font(.system(size: 18, weight: .light))
+                .foregroundStyle(Theme.tertiary)
+            Text(verbatim: "没有匹配的记录")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(Theme.secondary)
+            ConsoleResetFilterButton {
+                filter.clear()
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 36)
+    }
+
     private func copyOutput() {
         let text: String
         if original {
             text = screen
         } else {
-            text = lines.map { "[\(label($0.kind))] \($0.text)" }.joined(separator: "\n")
+            text = visibleLines.map { "[\(label($0.kind))] \($0.text)" }.joined(separator: "\n")
         }
         guard !text.isEmpty else { return }
         NSPasteboard.general.clearContents()
@@ -325,6 +414,82 @@ private struct ConsoleCopyButton: View {
         .onHover { hovering = $0 }
         .pointingHand()
         .help("复制当前可见输出")
+        .accessibilityLabel(Text(verbatim: copied ? "已复制当前可见输出" : "复制当前可见输出"))
+    }
+}
+
+private struct ConsoleFilterPill: View {
+    let title: String
+    let tint: Color
+    let selected: Bool
+    let accessibility: String
+    let helpText: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(verbatim: title)
+                .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                .foregroundStyle(selected ? tint : (hovering ? Theme.ink : Theme.secondary))
+                .padding(.horizontal, 7.5)
+                .frame(height: 20)
+                .background(Capsule().fill(selected ? tint.opacity(hovering ? 0.24 : 0.16)
+                                                    : (hovering ? Theme.washStrong : Color.clear)))
+                .overlay(Capsule().strokeBorder(selected ? tint.opacity(hovering ? 0.55 : 0.40)
+                                                         : (hovering ? Theme.hairlineStrong : Theme.hairline), lineWidth: 1))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(TactileButtonStyle())
+        .onHover { hovering = $0 }
+        .pointingHand()
+        .help(helpText)
+        .accessibilityLabel(Text(verbatim: accessibility))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct ConsoleFilterClearButton: View {
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(verbatim: "清除")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(hovering ? Theme.ink : Theme.secondary)
+                .padding(.horizontal, 7)
+                .frame(height: 20)
+                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(hovering ? Theme.washStrong : Theme.wash))
+                .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+        }
+        .buttonStyle(TactileButtonStyle())
+        .onHover { hovering = $0 }
+        .pointingHand()
+        .help("清除所有筛选条件")
+        .accessibilityLabel(Text(verbatim: "清除筛选条件"))
+    }
+}
+
+private struct ConsoleResetFilterButton: View {
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(verbatim: "重置筛选")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(hovering ? Theme.ink : Theme.secondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(hovering ? Theme.washStrong : Theme.wash))
+                .overlay(Capsule().strokeBorder(hovering ? Theme.hairlineStrong : Theme.hairline, lineWidth: 1))
+        }
+        .buttonStyle(TactileButtonStyle())
+        .onHover { hovering = $0 }
+        .pointingHand()
+        .help("重置类型筛选与关键字搜索")
+        .accessibilityLabel(Text(verbatim: "重置筛选"))
     }
 }
 
@@ -351,5 +516,6 @@ private struct JumpToBottomButton: View {
         .onHover { hovering = $0 }
         .pointingHand()
         .help("恢复跟随最新输出")
+        .accessibilityLabel(Text(verbatim: "回到底部"))
     }
 }
