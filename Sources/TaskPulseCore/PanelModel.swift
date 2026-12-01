@@ -50,6 +50,8 @@ public struct PanelRow: Identifiable, Equatable {
     public let waitingHint: String?
     /// First reason the task may be forgotten, plus how many more there are.
     public let forgottenHint: String?
+    /// How long since the last observed record, e.g. "刚刚有新记录" or "3 分钟前有新记录".
+    public let lastEvent: String?
     package var recentSteps: [Step] { task.agent == .claude ? task.claudeSteps : task.steps }
     package var contextUsage: ContextUsage? { task.contextUsage }
 
@@ -72,6 +74,25 @@ public struct PanelRow: Identifiable, Equatable {
         } else {
             forgottenHint = nil
         }
+        lastEvent = Self.recencyText(since: task.lastEventAt, now: now, observesActivity: task.observesActivity)
+    }
+
+    /// Words how long ago `lastEventAt` was, formatted via `durationText(minutes:)`.
+    public static func recencyText(since lastEventAt: TimeInterval, now: TimeInterval,
+                                   observesActivity: Bool = true) -> String? {
+        guard observesActivity, lastEventAt > 0 else { return nil }
+        let minutes = Int(max(0, now - lastEventAt) / 60)
+        return minutes < 1 ? "刚刚有新记录" : "\(durationText(minutes: minutes))前有新记录"
+    }
+
+    /// Compact single-line session identifier for details; preserves any `<agent>/` prefix.
+    public static func shortSessionID(_ threadId: String) -> String {
+        if let slash = threadId.firstIndex(of: "/") {
+            let prefix = threadId[...slash]
+            let tail = threadId[threadId.index(after: slash)...]
+            return tail.count > 16 ? String(prefix) + String(tail.prefix(12)) + "…" : threadId
+        }
+        return threadId.count > 16 ? String(threadId.prefix(16)) + "…" : threadId
     }
 
     private static func strippingQuiet(_ text: String) -> String {

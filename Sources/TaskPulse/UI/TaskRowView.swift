@@ -354,6 +354,7 @@ struct TaskDetailView: View {
     let ui: PanelInteraction
     @Environment(TaskActions.self) private var taskActions: TaskActions?
     @State private var copiedPath = false
+    @State private var copiedThread = false
 
     private var row: TaskRow { item.task }
     private var isPending: Bool { taskActions?.pending.contains(row.threadId) == true }
@@ -381,6 +382,10 @@ struct TaskDetailView: View {
                 .padding(.vertical, 16)
             }
             .scrollBounceBehavior(.basedOnSize)
+        }
+        .onChange(of: row.id) {
+            copiedPath = false
+            copiedThread = false
         }
     }
 
@@ -555,9 +560,43 @@ struct TaskDetailView: View {
                     }
                 }
             }
+            if row.observesActivity && row.lastEventAt > 0 {
+                Hairline()
+                Ticking(interval: PanelClock.beat) { now in
+                    fact("最近", PanelRow.recencyText(since: row.lastEventAt, now: now,
+                                                      observesActivity: row.observesActivity) ?? "")
+                }
+            }
             if let pid = row.pid {
                 Hairline()
                 fact("进程", "PID \(pid)", mono: true)
+            }
+            if !row.threadId.isEmpty {
+                Hairline()
+                HStack(alignment: .center, spacing: 10) {
+                    Text(verbatim: "会话")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.tertiary)
+                        .frame(width: 36, alignment: .leading)
+                    Text(verbatim: PanelRow.shortSessionID(row.threadId))
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(row.threadId)
+                        .textSelection(.enabled)
+                    Spacer(minLength: 4)
+                    MicroIconButton(
+                        symbol: copiedThread ? "checkmark" : "doc.on.doc",
+                        tint: copiedThread ? Theme.jade : Theme.tertiary,
+                        help: copiedThread ? "已复制会话标识" : "复制完整会话标识"
+                    ) {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(row.threadId, forType: .string)
+                        copiedThread = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { copiedThread = false }
+                    }
+                }
             }
             if !row.approvalReadable && !row.isSubagent {
                 Hairline()
@@ -707,6 +746,7 @@ private struct StepperButton: View {
         .onHover { hovering = $0 }
         .pointingHand()
         .help(help)
+        .accessibilityLabel(Text(verbatim: help))
     }
 }
 
@@ -714,6 +754,7 @@ private struct MicroIconButton: View {
     let symbol: String
     let tint: Color
     let help: String
+    var accessibilityLabel: String? = nil
     let action: () -> Void
     @State private var hovering = false
 
@@ -731,6 +772,7 @@ private struct MicroIconButton: View {
         .onHover { hovering = $0 }
         .pointingHand()
         .help(help)
+        .accessibilityLabel(Text(verbatim: accessibilityLabel ?? help))
     }
 }
 
@@ -842,6 +884,7 @@ private struct RecentSteps: View {
                     .buttonStyle(TactileButtonStyle())
                     .onHover { hoverToggle = $0 }
                     .pointingHand()
+                    .accessibilityLabel(Text(verbatim: showingEarlier ? "回到最新活动记录" : "查看更早的 \(olderCount) 条活动记录"))
                 }
             }
             if steps.isEmpty {
@@ -866,6 +909,7 @@ private struct RecentSteps: View {
                     }
                     .buttonStyle(TactileButtonStyle())
                     .pointingHand()
+                    .accessibilityLabel(Text(verbatim: "打开只读终端查看原始输出"))
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 28)

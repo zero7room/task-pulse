@@ -1,6 +1,6 @@
 # 010 详情区补齐最近记录时间、会话标识与无障碍标签
 
-状态：进行中
+状态：已放行
 
 **目标**　补齐 005 面板信息层级设计中明确标注「待新增」的详情字段 `lastEvent`（最近一条记录距今多久，经 `durationText` 格式化），在详情卡片增加会话标识（可一键复制），并补齐详情区与只读终端入口微按钮的中文无障碍标签。
 
@@ -42,3 +42,4 @@
 ## 进展
 
 - 2026-12-01　立项，纳入 Wave 1 并发执行。
+- 2026-12-01　完成实现：`PanelRow` 新增 `lastEvent`、`recencyText(since:now:observesActivity:)` 与 `shortSessionID(_:)`；`TaskDetailView.metadataCard` 补齐基于 `Ticking` 的「最近」行与可一键复制完整 ID 的「会话」行（切换任务重置复制状态）；`MicroIconButton`、`StepperButton` 及 `RecentSteps` 按钮补齐中文 `.accessibilityLabel`；新增 `DetailChecks.swift`（13 项检查）并在 `main.swift` 注册。待主控合并后统一执行 `make check` / `make lint`。

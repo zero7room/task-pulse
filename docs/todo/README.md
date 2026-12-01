@@ -11,6 +11,6 @@
 | 005 | [面板信息层级](005_panel_hierarchy/design.md) | 已放行 |
 | 006 | [「等你确认」通知](006_notifications/design.md) | 已放行 |
 | 007 | [Codex 当前轮次的步骤时间线](007_步骤时间线/design.md) | 已放行 |
-| 008 | [Antigravity 异常中断检测、单元测试与工作流 TTY 隔离](008_agy_interrupted_and_checks/design.md) | 进行中 |
-| 009 | [完整四类系统通知：本轮结束与异常中断](009_full_notifications/design.md) | 进行中 |
-| 010 | [详情区补齐最近记录时间、会话标识与无障碍标签](010_detail_actions_and_recency/design.md) | 进行中 |
+| 008 | [Antigravity 异常中断检测、单元测试与工作流 TTY 隔离](008_agy_interrupted_and_checks/design.md) | 已放行 |
+| 009 | [完整四类系统通知：本轮结束与异常中断](009_full_notifications/design.md) | 已放行 |
+| 010 | [详情区补齐最近记录时间、会话标识与无障碍标签](010_detail_actions_and_recency/design.md) | 已放行 |
