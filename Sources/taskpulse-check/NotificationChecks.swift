@@ -75,6 +75,7 @@ func checkNotifications() {
     checkOrphanNotifications(scratch)
     checkCompletedNotifications(scratch)
     checkInterruptedNotifications(scratch)
+    checkNotificationTarget()
 }
 
 /// The "可能被遗忘" rule: edge-triggered per (task, reason), sharing the dedup state with "等你确认".
@@ -381,4 +382,90 @@ private func checkInterruptedNotifications(_ scratch: UserDefaults) {
           r1.0.isEmpty
           && r2.0.map(\.identifier) == ["waiting.a", "orphan.a", "completed.c", "interrupted.b"]
           && r3.0.isEmpty && r3.1.count == 0 && r3.1.active.isEmpty)
+}
+
+/// 013: click-to-focus target threadId extraction from `userInfo` and notification identifiers.
+private func checkNotificationTarget() {
+    let key = NotificationRules.threadIdKey
+    func emittedNote(_ kind: NotificationKind, threadId: String) -> PulseNotification? {
+        switch kind {
+        case .waiting:
+            let base = NotificationRules.waiting(previous: NotificationState(),
+                                                 tasks: [NotificationInput(threadId: threadId, waiting: false, title: "任务")],
+                                                 enabled: true).state
+            return NotificationRules.waiting(previous: base,
+                                             tasks: [NotificationInput(threadId: threadId, waiting: true, title: "任务")],
+                                             enabled: true).notifications.first
+        case .orphan:
+            let base = NotificationRules.orphan(previous: NotificationState(),
+                                                tasks: [NotificationInput(threadId: threadId, waiting: false, title: "任务")],
+                                                enabled: true).state
+            return NotificationRules.orphan(previous: base,
+                                            tasks: [NotificationInput(threadId: threadId, waiting: false, title: "任务",
+                                                                      orphanReasons: ["31 分钟没有新记录"])],
+                                            enabled: true).notifications.first
+        case .completed:
+            let base = NotificationRules.completed(previous: NotificationState(),
+                                                   tasks: [NotificationInput(threadId: threadId, waiting: false, title: "任务")],
+                                                   enabled: true).state
+            return NotificationRules.completed(previous: base, tasks: [], enabled: true).notifications.first
+        case .interrupted:
+            let base = NotificationRules.interrupted(previous: NotificationState(), rows: [], enabled: true).state
+            return NotificationRules.interrupted(previous: base,
+                                                 rows: [InterruptedRow(threadId: threadId, turnId: "t1", title: "任务")],
+                                                 enabled: true).notifications.first
+        }
+    }
+
+    check("点击通知目标：userInfo 含有效 threadId 时优先返回并去除首尾空白",
+          key == "threadId"
+          && NotificationRules.targetThreadId(userInfo: [key: "thread-from-info"], identifier: "waiting.other") == "thread-from-info"
+          && NotificationRules.targetThreadId(userInfo: [key: "  trimmed-id \n"], identifier: "invalid") == "trimmed-id")
+
+    check("点击通知目标：userInfo 缺失、类型不对或全空白时回退解析 identifier",
+          NotificationRules.targetThreadId(userInfo: [:], identifier: "waiting.t1") == "t1"
+          && NotificationRules.targetThreadId(userInfo: ["other": "x"], identifier: "waiting.t2") == "t2"
+          && NotificationRules.targetThreadId(userInfo: [key: 42], identifier: "waiting.t3") == "t3"
+          && NotificationRules.targetThreadId(userInfo: [key: "  \t\n "], identifier: "waiting.t4") == "t4")
+
+    let allKindsMatch = NotificationKind.allCases.count == 4 && NotificationKind.allCases.allSatisfy { kind in
+        NotificationRules.targetThreadId(userInfo: [:], identifier: "\(kind.rawValue).task-42") == "task-42"
+    }
+    check("点击通知目标：四种 NotificationKind（waiting/orphan/completed/interrupted）均能从 identifier 还原",
+          allKindsMatch)
+
+    let complexIds = ["agy-desktop/550e8400.part.1", "claude/abc-123", "codex/2026.12.01:sub/1"]
+    let roundTripOK = NotificationKind.allCases.allSatisfy { kind in
+        complexIds.allSatisfy { id in
+            guard let note = emittedNote(kind, threadId: id) else { return false }
+            return NotificationRules.targetThreadId(userInfo: [:], identifier: note.identifier) == id
+                && NotificationRules.targetThreadId(userInfo: [key: note.threadId], identifier: note.identifier) == id
+        }
+    }
+    check("点击通知目标：含点号与斜杠的 threadId 经 PulseNotification.identifier 往返解析无损还原",
+          roundTripOK)
+
+    check("点击通知目标：未知前缀、大小写不匹配或空前缀返回 nil",
+          NotificationRules.targetThreadId(userInfo: [:], identifier: "unknown.a") == nil
+          && NotificationRules.targetThreadId(userInfo: [:], identifier: "WAITING.a") == nil
+          && NotificationRules.targetThreadId(userInfo: [:], identifier: ".a") == nil)
+
+    check("点击通知目标：缺少点号或空标识返回 nil",
+          NotificationRules.targetThreadId(userInfo: [:], identifier: "") == nil
+          && NotificationRules.targetThreadId(userInfo: [:], identifier: "waiting") == nil
+          && NotificationRules.targetThreadId(userInfo: [:], identifier: "just-a-thread-id") == nil)
+
+    check("点击通知目标：空后缀或纯空白后缀返回 nil",
+          NotificationRules.targetThreadId(userInfo: [:], identifier: "waiting.") == nil
+          && NotificationRules.targetThreadId(userInfo: [:], identifier: "orphan.   ") == nil
+          && NotificationRules.targetThreadId(userInfo: [:], identifier: "completed.\t\n") == nil
+          && NotificationRules.targetThreadId(userInfo: [:], identifier: "interrupted. ") == nil)
+
+    let dottedId = "agy-desktop/550e8400.part.1"
+    let emitted = NotificationKind.allCases.compactMap { emittedNote($0, threadId: dottedId) }
+    check("点击通知目标：四类规则产出的通知标识均带合法前缀且 userInfo/identifier 双路径一致",
+          emitted.count == 4 && Set(emitted.map(\.identifier)).count == 4 && emitted.allSatisfy { note in
+              NotificationRules.targetThreadId(userInfo: [key: note.threadId], identifier: note.identifier) == dottedId
+              && NotificationRules.targetThreadId(userInfo: [:], identifier: note.identifier) == dottedId
+          })
 }

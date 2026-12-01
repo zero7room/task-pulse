@@ -1,6 +1,6 @@
 # 013 点击系统通知唤醒面板并直达对应任务
 
-状态：进行中
+状态：已放行
 
 **目标**　补齐系统通知的交互闭环：当用户点击 TaskPulse 发出的任意系统通知横幅（等你确认、可能被遗忘、本轮结束、异常中断）时，自动打开 TaskPulse 面板并直接选中展开对应任务（若任务仍在当前列表中）；若任务已结束或已消失，则打开面板展示最新状态而不报错。
 
@@ -58,3 +58,4 @@
 ## 进展
 
 - 2026-12-01　立项，纳入 Wave 2 并发执行。
+- 2026-12-01　完成 `NotificationRules.threadIdKey` / `targetThreadId(userInfo:identifier:)`、`WaitingNotifier` 写入 `userInfo` + 启动期绑定 `delegate` + `didReceive` 回调、`AppDelegate.openTask(_:)` 唤起面板与聚焦展开、以及 `NotificationChecks.swift` 新增 8 项点击目标解析检查（共 56 项检查在沙箱内全部通过，`TaskPulseCore` 与 `TaskPulse` 全目标 `swiftc -warnings-as-errors` 零警告通过）。

@@ -135,6 +135,8 @@ package enum NotificationRules {
     package static let completedKey = "notifyCompleted"
     /// UserDefaults key of the "异常中断" panel switch; unset means on.
     package static let interruptedKey = "notifyInterrupted"
+    /// `userInfo` key carrying the notification's target `threadId` for click-to-focus.
+    package static let threadIdKey = "threadId"
 
     /// The switch value from a raw UserDefaults object; anything but a stored Bool means on.
     package static func enabled(_ stored: Any?) -> Bool { stored as? Bool ?? true }
@@ -142,6 +144,21 @@ package enum NotificationRules {
     /// UNUserNotificationCenter needs an app bundle; a bare binary (swift run, --snapshot) has none.
     package static func canDeliver(bundleIdentifier: String?) -> Bool {
         !(bundleIdentifier?.trimmingCharacters(in: .whitespaces).isEmpty ?? true)
+    }
+
+    /// 013: extracts the target `threadId` from a delivered notification's `userInfo`, falling back
+    /// to parsing its `"<kind>.<threadId>"` identifier when `userInfo` is absent or unusable.
+    package static func targetThreadId(userInfo: [AnyHashable: Any], identifier: String) -> String? {
+        if let id = (userInfo[threadIdKey] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !id.isEmpty {
+            return id
+        }
+        guard let dot = identifier.firstIndex(of: ".") else { return nil }
+        let prefix = String(identifier[..<dot])
+        guard NotificationKind(rawValue: prefix) != nil else { return nil }
+        let suffix = String(identifier[identifier.index(after: dot)...])
+        guard !suffix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return suffix
     }
 
     /// One round of the "等你确认" rule. The state is advanced even while switched off, so turning

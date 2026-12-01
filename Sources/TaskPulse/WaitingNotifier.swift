@@ -32,6 +32,8 @@ import UserNotifications
     @ObservationIgnored private var authorized: Bool?
     @ObservationIgnored private var pending: [PulseNotification] = []
     @ObservationIgnored private var asking = false
+    /// 013: called on the main queue when the user clicks a delivered TaskPulse notification.
+    @ObservationIgnored var onOpenTask: ((String) -> Void)?
 
     init(defaults: UserDefaults = .standard, bundleIdentifier: String? = Bundle.main.bundleIdentifier) {
         self.defaults = defaults
@@ -41,6 +43,9 @@ import UserNotifications
         interruptedEnabled = NotificationRules.enabled(defaults.object(forKey: NotificationRules.interruptedKey))
         available = NotificationRules.canDeliver(bundleIdentifier: bundleIdentifier)
         super.init()
+        if available {
+            UNUserNotificationCenter.current().delegate = self
+        }
     }
 
     /// Called on the main queue for every published snapshot.
@@ -83,6 +88,7 @@ import UserNotifications
                 content.title = note.title
                 content.body = note.body
                 content.sound = .default
+                content.userInfo = [NotificationRules.threadIdKey: note.threadId]
                 center.add(UNNotificationRequest(identifier: note.identifier, content: content, trigger: nil))
             }
         case false?:
@@ -107,5 +113,20 @@ import UserNotifications
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         completionHandler([.banner, .sound])
+    }
+
+    /// 013: clicking a TaskPulse notification opens the panel and focuses the task.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        defer { completionHandler() }
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        let request = response.notification.request
+        guard let threadId = NotificationRules.targetThreadId(
+            userInfo: request.content.userInfo,
+            identifier: request.identifier
+        ) else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.onOpenTask?(threadId)
+        }
     }
 }

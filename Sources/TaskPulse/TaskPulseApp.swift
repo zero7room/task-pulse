@@ -145,6 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             UserDefaults.standard.removeObject(forKey: panelSizeKey)
             positionPanel(on: panelScreen)
         }
+        notifier.onOpenTask = { [weak self] threadId in self?.openTask(threadId) }
 
         registerHotKey()
         // An inactive app has distributed notifications suspended by default; ask for immediate delivery.
@@ -253,6 +254,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func showFromElsewhere() { show() }
     @objc private func hideFromElsewhere() { hide() }
+
+    /// 013: opens the panel and jumps directly to the task from a clicked system notification.
+    private func openTask(_ threadId: String) {
+        if !panel.isVisible {
+            show()
+        } else {
+            panel.makeKeyAndOrderFront(nil)
+        }
+        let tasks = (PanelPreview.liveDemo?.snapshot ?? monitor.snapshot)?.tasks ?? []
+        if tasks.contains(where: { $0.threadId == threadId }) {
+            monitor.panelInteraction.confirming = nil
+            monitor.panelInteraction.consoleID = nil
+            monitor.panelInteraction.selected = threadId
+            monitor.panelInteraction.expanded = threadId
+        } else if monitor.panelInteraction.expanded != nil && monitor.panelInteraction.expanded != threadId {
+            monitor.panelInteraction.closeDetails()
+        }
+    }
 
     func show() {
         guard !panel.isVisible else { return }
