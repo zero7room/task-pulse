@@ -17,3 +17,4 @@
 | 011 | [只读终端按类型筛选与关键字搜索](011_console_filter_search/design.md) | 已放行 |
 | 012 | [任务面板实时搜索与「仅看需关注」筛选](012_panel_filter_search/design.md) | 已放行 |
 | 013 | [点击系统通知唤醒面板并直达对应任务](013_notification_click_focus/design.md) | 已放行 |
+| 014 | [文档对齐、README 行为校验与终检收口](014_docs_sync_and_final_audit/design.md) | 进行中 |

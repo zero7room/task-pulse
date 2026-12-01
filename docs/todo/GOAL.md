@@ -22,7 +22,7 @@ TaskPulse 让在同一台 Mac 上并行运行多个 Codex、Claude Code 与 Anti
 | C4 | 只读终端支持按消息类型（输入/回复/工具/输出/状态）筛选与关键字搜索，纯 Core 逻辑实现、零额外磁盘读取、不破坏自动跟随与回到底部，有检查覆盖 | met | 011 已放行（`ConsoleChecks.swift` 19 项全绿，`ConsoleFilter` 零额外读取） |
 | C5 | 任务面板支持实时搜索（`/` 或 `⌘F` 聚焦，`Esc` 清空）与「仅看需关注」筛选，保留匹配子代理的父级上下文，不改变菜单栏计数且面板收起时不增加开销，有检查覆盖 | met | 012 已放行（`FilterChecks.swift` 14 项 + `BoardChecks` 键盘筛选检查全绿） |
 | C6 | 点击系统通知横幅可唤起 TaskPulse 面板并直达对应任务（若任务仍在列表则自动选中展开，若已结束则打开面板），解析逻辑放在 Core 并有检查覆盖 | met | 013 已放行（`NotificationChecks.swift` 56 项全绿，`didReceive` + `openTask` 闭环） |
-| C7 | 全量质量门禁与文档对齐：`README.md` 同步全部新行为（且不含禁用词）、`docs/todo/` 全部 `design.md` 通过 `DesignDocChecks`、`make check`（检查数高于基线 477）与 `make lint` 全绿，且本机 `build/TaskPulse.app` 已同步重启为最新主分支版本 | unmet | 终检收口 |
+| C7 | 全量质量门禁与文档对齐：`README.md` 同步全部新行为（且不含禁用词）、`docs/todo/` 全部 `design.md` 通过 `DesignDocChecks`、`make check`（检查数高于基线 477）与 `make lint` 全绿，且本机 `build/TaskPulse.app` 已同步重启为最新主分支版本 | unmet | 014 进行中 |
 
 ## 约束与不做
 
