@@ -23,9 +23,20 @@ package struct AGYSessions {
         case cli, desktop
     }
 
+    private struct Seen {
+        let turnId: String
+        let title: String
+    }
+
     package let client: Client
     package let directory: URL
     private var transcripts: [String: AGYTranscript] = [:]
+    private var seen: [String: Seen] = [:]
+    private var losses: [String: InterruptedRow] = [:]
+
+    package var transcriptCount: Int { transcripts.count }
+    package var seenCount: Int { seen.count }
+    package var lossCount: Int { losses.count }
 
     package init(client: Client, environment: [String: String]) {
         self.client = client
@@ -38,19 +49,38 @@ package struct AGYSessions {
         directory = home.resolvingSymlinksInPath().standardizedFileURL
     }
 
-    package mutating func poll(hosts: [String: [AGYHost]], now: TimeInterval, includingSubagents: Bool) throws -> [TaskRow] {
+    package mutating func poll(hosts: [String: [AGYHost]], now: TimeInterval, includingSubagents: Bool) throws -> TaskList {
         let summaries = try readSummaries()
         let label = client == .desktop ? "Antigravity" : "AGI CLI"
         // An imported conversation can have the same UUID in both stores.
         let threadPrefix = client == .desktop ? "agy-desktop/" : "agy/"
         var rows: [TaskRow] = []
+        var interrupted: [InterruptedRow] = []
         var active = Set<String>()
+        var activeMain = Set<String>()
+        var retainedLosses = Set<String>()
         for summary in summaries {
             let id = summary.id
             let isChild = summary.parent != nil
             guard includingSubagents || !isChild else { continue }
             let owners = hosts[id] ?? summary.parent.flatMap { hosts[$0] } ?? []
-            guard let host = owners.first else { continue }
+            guard let host = owners.first else {
+                guard !isChild else { continue }
+                if let existing = losses[id] {
+                    if now - existing.interruptedAt < 600 {
+                        retainedLosses.insert(id)
+                        interrupted.append(existing)
+                    }
+                } else if let prior = seen.removeValue(forKey: id) {
+                    var row = InterruptedRow(threadId: threadPrefix + id, turnId: prior.turnId, title: prior.title,
+                                             interruptedAt: now)
+                    row.agent = .agy
+                    losses[id] = row
+                    retainedLosses.insert(id)
+                    interrupted.append(row)
+                }
+                continue
+            }
             let url = directory.appendingPathComponent("brain/\(id)/.system_generated/logs/transcript.jsonl")
             let transcript = transcripts[id, default: AGYTranscript()].read(url)
             let current = transcript.currentTurn(since: summary.startedAt)
@@ -73,9 +103,14 @@ package struct AGYSessions {
                               approvalReadable: waiting, lastEventAt: updated, cwd: cwd, activity: activity,
                               waiting: waiting, startedAt: start, elapsedSeconds: max(0, Int(now - start)))
             row.agent = .agy
-            if !isChild, owners.count == 1 {
-                row.pid = host.pid
-                row.hostStartedAt = host.startedAt
+            if !isChild {
+                activeMain.insert(id)
+                seen[id] = Seen(turnId: row.turnId, title: title)
+                losses.removeValue(forKey: id)
+                if owners.count == 1 {
+                    row.pid = host.pid
+                    row.hostStartedAt = host.startedAt
+                }
             }
             row.isSubagent = isChild
             row.parentThreadID = summary.parent.map { threadPrefix + $0 }
@@ -85,7 +120,14 @@ package struct AGYSessions {
             rows.append(row)
         }
         transcripts = transcripts.filter { active.contains($0.key) }
-        return rows
+        seen = seen.filter { activeMain.contains($0.key) }
+        losses = losses.filter { retainedLosses.contains($0.key) }
+        rows.sort {
+            if $0.waiting != $1.waiting { return $0.waiting }
+            return ($0.startedAt, $0.threadId) < ($1.startedAt, $1.threadId)
+        }
+        interrupted.sort { ($0.interruptedAt, $0.threadId) > ($1.interruptedAt, $1.threadId) }
+        return TaskList(tasks: rows, interrupted: interrupted)
     }
 
     private struct Summary {

@@ -106,7 +106,8 @@ with tempfile.TemporaryDirectory(dir=root / ".build") as scratch:
     with sqlite3.connect(agy / "conversation_summaries.db") as db:
         initialize(db, [(main, "会话一", ""), (second, "会话二", ""), (child, "子任务", main), (stale, "残留", "")])
         status(db, "RUNNING", stale)
-        with subprocess.Popen([helper, *paths[:2]], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as host:
+        with subprocess.Popen([helper, *paths[:2]], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              start_new_session=True) as host:
             try:
                 assert host.stdout.readline().strip() == b"ready"
                 assert not local_tasks()
@@ -141,7 +142,8 @@ with tempfile.TemporaryDirectory(dir=root / ".build") as scratch:
                     transcript(second, {**input_step, "content": "检查桌面会话"},
                                dict(type="GENERIC", status="WAITING", created_at=t), directory=desktop)
                     with subprocess.Popen([desktop_helper, desktop_lock, paths[2]],
-                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as desktop_host:
+                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                          start_new_session=True) as desktop_host:
                         try:
                             assert desktop_host.stdout.readline().strip() == b"ready"
                             rows = {r["threadId"]: r for r in local_tasks()}
@@ -190,6 +192,65 @@ with tempfile.TemporaryDirectory(dir=root / ".build") as scratch:
     probe = home / "ConsolePanelChecks"
     subprocess.run([*swift, *app_objects, root / "scripts/checks/ConsolePanelChecks.swift", "-o", probe], check=True)
     subprocess.run([probe], cwd=root, check=True)
+
+    # Verify a stateful Collector reports an agy interrupted row when a host exits while DB stays RUNNING.
+    agy_probe_src = home / "AGYInterruptedProbe.swift"
+    agy_probe_src.write_text("""
+import Darwin
+import Foundation
+import TaskPulseCore
+@testable import TaskPulse
+
+@main enum AGYInterruptedProbe {
+    static func main() {
+        let env = ProcessInfo.processInfo.environment
+        guard let target = env["CHECK_AGY_TARGET"], let stale = env["CHECK_AGY_STALE"] else {
+            fatalError("missing CHECK_AGY_TARGET or CHECK_AGY_STALE")
+        }
+        let collector = Collector(environment: env)
+        let first = collector.collect()
+        precondition(first.tasks.contains { $0.threadId == target && $0.agent == .agy }, "expected running agy task")
+        precondition(!first.interrupted.contains { $0.threadId == target || $0.threadId == stale }, "unexpected initial interrupted")
+        print("ready")
+        fflush(stdout)
+        _ = readLine()
+        let after = collector.collect()
+        precondition(!after.tasks.contains { $0.threadId == target }, "task should leave running after host exit")
+        let lost = after.interrupted.first { $0.threadId == target }
+        precondition(lost?.agent == .agy && lost?.reason == "进程已退出，未正常结束", "expected agy interrupted row")
+        precondition(!after.interrupted.contains { $0.threadId == stale }, "stale row must not enter interrupted")
+        print("PASS Antigravity 宿主退出且数据库仍为 RUNNING 时进入异常中断区，残留行不误报")
+    }
+}
+""")
+    agy_probe = home / "AGYInterruptedProbe"
+    subprocess.run([*swift, *app_objects, agy_probe_src, "-o", agy_probe], check=True)
+    with sqlite3.connect(agy / "conversation_summaries.db") as db:
+        status(db, "RUNNING", main, stale)
+        status(db, "IDLE", second, child)
+        with subprocess.Popen([helper, paths[0]], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              start_new_session=True) as live_host:
+            try:
+                assert live_host.stdout.readline().strip() == b"ready"
+                probe_env = dict(env, CHECK_AGY_TARGET="agy/" + main, CHECK_AGY_STALE="agy/" + stale)
+                with subprocess.Popen([agy_probe], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      env=probe_env, cwd=root) as probe_proc:
+                    try:
+                        assert probe_proc.stdout.readline().strip() == b"ready"
+                        live_host.stdin.close()
+                        assert live_host.wait() == 0
+                        probe_proc.stdin.write(b"go\n")
+                        probe_proc.stdin.flush()
+                        probe_proc.stdin.close()
+                        out = probe_proc.stdout.read().decode()
+                        assert probe_proc.wait() == 0, out
+                        print(out.strip())
+                    finally:
+                        if probe_proc.poll() is None:
+                            probe_proc.kill()
+            finally:
+                if live_host.poll() is None:
+                    live_host.stdin.close()
 
     # Inspect the commands Make would execute. The destination contains a space.
     preview = subprocess.check_output(["make", "-ns", "install", f"HOME={scratch}/example user"], cwd=root, text=True)

@@ -1,6 +1,6 @@
 # 008 Antigravity 异常中断检测、单元测试与工作流 TTY 隔离
 
-状态：进行中
+状态：已放行
 
 **目标**　让 Antigravity 会话监控在可靠性与自动化验证上与 Codex、Claude Code 对齐：修复 `scripts/check-workflow.py` 在交互式终端（TTY）下运行时因子进程继承控制终端导致 `hosting` 误判的问题；为 `AGYSessions` 增加 10 分钟异常中断检测与缓存回收；新增 `Sources/taskpulse-check/AGYChecks.swift` 覆盖核心状态流转与坏输入。
 
@@ -44,3 +44,4 @@
 ## 进展
 
 - 2026-12-01　立项，纳入 Wave 1 并发执行。
+- 2026-12-01　完成 `scripts/check-workflow.py` TTY 隔离（`start_new_session=True`）与 `AGYInterruptedProbe` 实测、`AGYSessions.poll` 返回 `TaskList` 及 10 分钟异常中断检测与缓存回收、`Collector.swift` 中断合并、以及 `AGYChecks.swift` 16 项单元测试并注册到 `main.swift`。

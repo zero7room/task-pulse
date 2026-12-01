@@ -59,19 +59,21 @@ final class Collector {
         let claudeList = claude.collect(now: clock().timeIntervalSince1970, includingSubagents: includingSubagents)
         let now = clock().timeIntervalSince1970
         tasks += claudeList.tasks
+        interrupted += claudeList.interrupted
         var agyReadable = true
         for index in agy.indices {
             let hosts = scanner.agyHosts[agy[index].client] ?? [:]
-            do { tasks += try agy[index].poll(hosts: hosts, now: now, includingSubagents: includingSubagents) }
-            catch { agyReadable = false }
+            do {
+                let list = try agy[index].poll(hosts: hosts, now: now, includingSubagents: includingSubagents)
+                tasks += list.tasks
+                interrupted += list.interrupted
+            } catch { agyReadable = false }
         }
         tasks.sort {
             if $0.waiting != $1.waiting { return $0.waiting }
             return ($0.startedAt, $0.threadId) < ($1.startedAt, $1.threadId)
         }
-        interrupted = (interrupted + claudeList.interrupted).sorted {
-            ($0.interruptedAt, $0.threadId) > ($1.interruptedAt, $1.threadId)
-        }
+        interrupted.sort { ($0.interruptedAt, $0.threadId) > ($1.interruptedAt, $1.threadId) }
         tasks = visibleRows(manage(tasks, owners: owners))
         let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
         return Snapshot(tasks: tasks, interrupted: interrupted, sessionsReadable: readable, daemon: status.label,
