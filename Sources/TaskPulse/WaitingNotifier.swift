@@ -15,6 +15,14 @@ import UserNotifications
     var orphanEnabled: Bool {
         didSet { defaults.set(orphanEnabled, forKey: NotificationRules.orphanKey) }
     }
+    /// "本轮结束" switch, stored in UserDefaults; on by default and independent of other switches.
+    var completedEnabled: Bool {
+        didSet { defaults.set(completedEnabled, forKey: NotificationRules.completedKey) }
+    }
+    /// "异常中断" switch, stored in UserDefaults; on by default and independent of other switches.
+    var interruptedEnabled: Bool {
+        didSet { defaults.set(interruptedEnabled, forKey: NotificationRules.interruptedKey) }
+    }
     /// The user turned TaskPulse notifications off in System Settings.
     private(set) var denied = false
     let available: Bool
@@ -29,6 +37,8 @@ import UserNotifications
         self.defaults = defaults
         enabled = NotificationRules.enabled(defaults.object(forKey: NotificationRules.waitingKey))
         orphanEnabled = NotificationRules.enabled(defaults.object(forKey: NotificationRules.orphanKey))
+        completedEnabled = NotificationRules.enabled(defaults.object(forKey: NotificationRules.completedKey))
+        interruptedEnabled = NotificationRules.enabled(defaults.object(forKey: NotificationRules.interruptedKey))
         available = NotificationRules.canDeliver(bundleIdentifier: bundleIdentifier)
         super.init()
     }
@@ -40,8 +50,20 @@ import UserNotifications
         let waiting = NotificationRules.waiting(previous: state, tasks: tasks, enabled: enabled && available)
         let orphan = NotificationRules.orphan(previous: waiting.state, tasks: tasks,
                                               enabled: orphanEnabled && available)
-        state = orphan.state
-        let notes = waiting.notifications + orphan.notifications
+        let completed = NotificationRules.completed(
+            previous: orphan.state,
+            tasks: tasks,
+            interruptedThreadIds: Set(snapshot.interrupted.map(\.threadId)),
+            allReadable: snapshot.count != nil,
+            enabled: completedEnabled && available
+        )
+        let interrupted = NotificationRules.interrupted(
+            previous: completed.state,
+            rows: snapshot.interrupted,
+            enabled: interruptedEnabled && available
+        )
+        state = interrupted.state
+        let notes = waiting.notifications + orphan.notifications + completed.notifications + interrupted.notifications
         guard !notes.isEmpty else { return }
         pending.append(contentsOf: notes)
         deliver()

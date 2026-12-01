@@ -3,11 +3,13 @@ import Foundation
 // 006: system notifications. Everything that decides *whether* to notify lives here as pure
 // functions; the app only delivers what these return.
 
-/// Kinds of notification. `waiting` shipped first; `orphan` reuses the same `NotificationState`
-/// buckets, as will the turn-ended and interrupted kinds planned later.
+/// Kinds of notification. All four kinds share `NotificationState` with independent per-kind
+/// first-round baselines.
 package enum NotificationKind: String, Hashable, CaseIterable {
     case waiting
     case orphan
+    case completed
+    case interrupted
 }
 
 /// The per-task facts a rule needs, taken from one collection round.
@@ -17,16 +19,27 @@ package struct NotificationInput: Equatable {
     package let title: String
     /// Orphan reasons from `TaskManagement`, strongest first. Empty means healthy.
     package let orphanReasons: [String]
+    /// Current turn identifier when available, used to detect back-to-back turn completion.
+    package let turnId: String?
 
-    package init(threadId: String, waiting: Bool, title: String, orphanReasons: [String] = []) {
+    package init(threadId: String, waiting: Bool, title: String, orphanReasons: [String] = [],
+                 turnId: String? = nil) {
         self.threadId = threadId
         self.waiting = waiting
         self.title = title
         self.orphanReasons = orphanReasons
+        self.turnId = turnId
     }
 
     package init(_ row: TaskRow) {
-        self.init(threadId: row.threadId, waiting: row.waiting, title: row.title, orphanReasons: row.orphanReasons)
+        self.init(threadId: row.threadId, waiting: row.waiting, title: row.title,
+                  orphanReasons: row.orphanReasons, turnId: row.turnId)
+    }
+}
+
+extension InterruptedRow {
+    package init(threadId: String, turnId: String, title: String) {
+        self.init(threadId: threadId, turnId: turnId, title: title, interruptedAt: 0)
     }
 }
 
@@ -42,10 +55,16 @@ package struct PulseNotification: Equatable {
 /// Dedup state carried from one round to the next: for each kind, the keys whose condition
 /// held last round. A notification fires only on the edge from "not held" to "held".
 package struct NotificationState: Equatable {
+    fileprivate struct ActiveTask: Equatable {
+        let title: String
+        let turnId: String?
+    }
+
     /// Kinds whose first round has been seen. Each kind's first round only sets its own
     /// baseline, so a rule run after another one in the same round is not announced early.
     package private(set) var baselinedKinds: Set<NotificationKind> = []
     package private(set) var active: [NotificationKind: Set<String>] = [:]
+    fileprivate var activeTasks: [String: ActiveTask] = [:]
 
     package init() {}
 
@@ -62,6 +81,49 @@ package struct NotificationState: Equatable {
         active[kind] = current.isEmpty ? nil : current
         return baselinedKinds.insert(kind).inserted ? [] : current.subtracting(before)
     }
+
+    /// Updates the tracked active tasks for `.completed` and returns `(threadId, title)` pairs
+    /// whose turn finished normally this round, sorted by `threadId`.
+    fileprivate mutating func updateCompleted(
+        current: [String: ActiveTask],
+        interruptedThreadIds: Set<String>,
+        allReadable: Bool
+    ) -> [(threadId: String, title: String)] {
+        let firstRound = baselinedKinds.insert(.completed).inserted
+        if !allReadable {
+            for (id, info) in current {
+                activeTasks[id] = info
+            }
+            for id in interruptedThreadIds where current[id] == nil {
+                activeTasks.removeValue(forKey: id)
+            }
+            active[.completed] = activeTasks.isEmpty ? nil : Set(activeTasks.keys)
+            return []
+        }
+        let before = activeTasks
+        activeTasks = current
+        active[.completed] = current.isEmpty ? nil : Set(current.keys)
+        guard !firstRound else { return [] }
+        var finished = [(threadId: String, title: String)]()
+        for id in before.keys.sorted() {
+            guard !interruptedThreadIds.contains(id), let prev = before[id] else { continue }
+            if let now = current[id] {
+                guard let oldTurn = Self.nonEmpty(prev.turnId),
+                      let newTurn = Self.nonEmpty(now.turnId),
+                      oldTurn != newTurn else { continue }
+                finished.append((id, prev.title))
+            } else {
+                finished.append((id, prev.title))
+            }
+        }
+        return finished
+    }
+
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
 }
 
 package enum NotificationRules {
@@ -69,6 +131,10 @@ package enum NotificationRules {
     package static let waitingKey = "notifyWaiting"
     /// UserDefaults key of the "可能被遗忘" panel switch; unset means on, like `waitingKey`.
     package static let orphanKey = "notifyOrphan"
+    /// UserDefaults key of the "本轮结束" panel switch; unset means on.
+    package static let completedKey = "notifyCompleted"
+    /// UserDefaults key of the "异常中断" panel switch; unset means on.
+    package static let interruptedKey = "notifyInterrupted"
 
     /// The switch value from a raw UserDefaults object; anything but a stored Bool means on.
     package static func enabled(_ stored: Any?) -> Bool { stored as? Bool ?? true }
@@ -115,11 +181,66 @@ package enum NotificationRules {
         return (notes, state)
     }
 
+    /// One round of the "本轮结束" rule. Fires when a previously active thread leaves `tasks`
+    /// without appearing in `interruptedThreadIds`, or stays active with a different non-empty
+    /// `turnId`. When `allReadable` is false, missing tasks are not treated as completed.
+    package static func completed(
+        previous: NotificationState,
+        tasks: [NotificationInput],
+        interruptedThreadIds: Set<String> = [],
+        allReadable: Bool = true,
+        enabled: Bool
+    ) -> (notifications: [PulseNotification], state: NotificationState) {
+        var state = previous
+        var current = [String: NotificationState.ActiveTask]()
+        current.reserveCapacity(tasks.count)
+        for task in tasks where current[task.threadId] == nil {
+            current[task.threadId] = NotificationState.ActiveTask(title: task.title, turnId: task.turnId)
+        }
+        let finished = state.updateCompleted(
+            current: current,
+            interruptedThreadIds: interruptedThreadIds,
+            allReadable: allReadable
+        )
+        guard enabled, !finished.isEmpty else { return ([], state) }
+        let notes = finished.map { item in
+            PulseNotification(kind: .completed, threadId: item.threadId, title: "本轮结束",
+                              body: "「\(displayName(item.title))」已完成本轮")
+        }
+        return (notes, state)
+    }
+
+    /// One round of the "异常中断" rule, edge-triggered per (task, turn). A row lingering in the
+    /// interrupted list notifies once; a later turn of the same thread that interrupts again
+    /// notifies again. At most one notification per thread per round, ordered as in `rows`.
+    package static func interrupted(
+        previous: NotificationState,
+        rows: [InterruptedRow],
+        enabled: Bool
+    ) -> (notifications: [PulseNotification], state: NotificationState) {
+        var state = previous
+        let current = Set(rows.map { interruptedKey($0.threadId, $0.turnId) })
+        let rising = state.rising(.interrupted, current: current)
+        guard enabled, !rising.isEmpty else { return ([], state) }
+        var seen = Set<String>()
+        let notes = rows.compactMap { row -> PulseNotification? in
+            guard rising.contains(interruptedKey(row.threadId, row.turnId)),
+                  seen.insert(row.threadId).inserted else { return nil }
+            return PulseNotification(kind: .interrupted, threadId: row.threadId, title: "异常中断",
+                                     body: "「\(displayName(row.title))」：\(row.reason)")
+        }
+        return (notes, state)
+    }
+
     /// Dedup key of one (task, reason) pair. Durations are masked so a growing count is not new.
     package static func reasonKey(_ threadId: String, _ reason: String) -> String {
         let masked = reason.replacingOccurrences(of: "[0-9]+ 小时( [0-9]+ 分钟)?|[0-9]+ 分钟", with: "#",
                                                  options: .regularExpression)
         return threadId + "\u{1F}" + masked
+    }
+
+    private static func interruptedKey(_ threadId: String, _ turnId: String) -> String {
+        threadId + "\u{1F}" + turnId
     }
 
     private static func displayName(_ title: String) -> String {

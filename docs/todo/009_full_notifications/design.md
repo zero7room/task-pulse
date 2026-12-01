@@ -1,6 +1,6 @@
 # 009 完整四类系统通知：本轮结束与异常中断
 
-状态：进行中
+状态：已放行
 
 **目标**　补齐 006 与长期目标中规划的其余两类系统通知——「本轮结束」与「异常中断」，使 TaskPulse 具备完整的四类通知能力（等你确认、可能被遗忘、本轮结束、异常中断），每类均默认开启、可单独关闭、边沿触发去重且启动时不补发历史事件。
 
@@ -45,3 +45,4 @@
 ## 进展
 
 - 2026-12-01　立项，纳入 Wave 1 并发执行。
+- 2026-12-01　完成 009 实现：Core 扩展 `NotificationKind`（新增 `.completed` / `.interrupted`）、`NotificationInput.turnId`、`NotificationState` 活跃任务跟踪（兼容原有 `count`/`active` 断言并保持内存有界）与 `NotificationRules.completed` / `NotificationRules.interrupted`（含 `notifyCompleted` / `notifyInterrupted` 键、源不可读防误报、异常中断排重与 `turnId` 切换判定）；`WaitingNotifier` 接入四类开关并按 `waiting` → `orphan` → `completed` → `interrupted` 顺序求值；`NotificationFooter` 更新为 2×2 紧凑四开关布局并补齐中文无障碍标签；`NotificationChecks.swift` 保留全部已有检查并新增 18 项检查（10 项本轮结束 + 8 项异常中断及四类联跑）。待主控合并队列统一执行 `make check` 与 `make lint` 验收。

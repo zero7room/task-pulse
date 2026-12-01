@@ -73,6 +73,8 @@ func checkNotifications() {
           !NotificationRules.canDeliver(bundleIdentifier: Bundle.main.bundleIdentifier))
 
     checkOrphanNotifications(scratch)
+    checkCompletedNotifications(scratch)
+    checkInterruptedNotifications(scratch)
 }
 
 /// The "可能被遗忘" rule: edge-triggered per (task, reason), sharing the dedup state with "等你确认".
@@ -175,4 +177,208 @@ private func checkOrphanNotifications(_ scratch: UserDefaults) {
     check("可能被遗忘：同一轮 200 项同时出现原因各发 1 条，按任务顺序，状态不超过任务数乘原因数",
           many.orphan[1].count == 200 && many.orphan[1].first?.threadId == "t0"
           && Set(many.orphan[1].map(\.identifier)).count == 200 && many.state.count == 400)
+}
+
+/// 009: the "本轮结束" rule — fires when a previously active thread finishes normally or advances
+/// to a new turn without interrupting.
+private func checkCompletedNotifications(_ scratch: UserDefaults) {
+    func task(_ id: String, _ title: String = "整理花期记录", turnId: String? = nil) -> NotificationInput {
+        NotificationInput(threadId: id, waiting: false, title: title, turnId: turnId)
+    }
+    struct Step {
+        let tasks: [NotificationInput]
+        let interrupted: Set<String>
+        let allReadable: Bool
+        let enabled: Bool
+        init(_ tasks: [NotificationInput], interrupted: Set<String> = [],
+             allReadable: Bool = true, enabled: Bool = true) {
+            self.tasks = tasks
+            self.interrupted = interrupted
+            self.allReadable = allReadable
+            self.enabled = enabled
+        }
+    }
+    func rounds(_ steps: [Step], from start: NotificationState = NotificationState())
+        -> ([[PulseNotification]], NotificationState) {
+        var state = start
+        var out = [[PulseNotification]]()
+        for step in steps {
+            let round = NotificationRules.completed(
+                previous: state,
+                tasks: step.tasks,
+                interruptedThreadIds: step.interrupted,
+                allReadable: step.allReadable,
+                enabled: step.enabled
+            )
+            out.append(round.notifications)
+            state = round.state
+        }
+        return (out, state)
+    }
+
+    let legacy = NotificationInput(threadId: "a", waiting: false, title: "旧构造")
+    let row = TaskRow(threadId: "r", turnId: "turn-9", title: "整理花期记录", hosting: .terminal, source: "cli",
+                      approvalReadable: true, lastEventAt: 0, cwd: "/tmp", activity: "", waiting: false,
+                      startedAt: 0, elapsedSeconds: 0)
+    check("本轮结束：通知输入旧构造 turnId 默认为 nil，由任务行构造时带上 turnId",
+          legacy.turnId == nil && NotificationInput(row).turnId == "turn-9")
+
+    let (done, doneState) = rounds([Step([task("a"), task("b", "修补样式")]), Step([task("b", "修补样式")])])
+    let note = done[1].first
+    check("本轮结束：上一轮活跃的任务本轮正常消失时发 1 条，标题正文为中文且状态清理该线程",
+          done[0].isEmpty && done[1].count == 1 && note?.kind == .completed && note?.threadId == "a"
+          && note?.identifier == "completed.a" && note?.title == "本轮结束"
+          && note?.body == "「整理花期记录」已完成本轮" && doneState.active[.completed] == ["b"])
+
+    let (startup, _) = rounds([Step([task("a")]), Step([task("a")])])
+    let (emptyStart, _) = rounds([Step([]), Step([task("a")]), Step([])])
+    check("本轮结束：启动首轮只建立基线不补发，首轮为空后次轮出现再结束时照常通知",
+          startup.allSatisfy(\.isEmpty) && emptyStart.map(\.count) == [0, 0, 1])
+
+    let (aborted, abortedState) = rounds([
+        Step([task("a"), task("b", "修补样式")]),
+        Step([task("b", "修补样式")], interrupted: ["a"]),
+        Step([task("b", "修补样式")])
+    ])
+    check("本轮结束：已进入异常中断的任务不误发本轮结束，后续轮次离开中断区也不补发",
+          aborted.allSatisfy(\.isEmpty) && abortedState.active[.completed] == ["b"])
+
+    let (unreadable, _) = rounds([
+        Step([task("a"), task("b", "修补样式")]),
+        Step([task("a"), task("c", "新任务")], allReadable: false),
+        Step([task("a"), task("b", "修补样式"), task("c", "新任务")]),
+        Step([task("a")])
+    ])
+    check("本轮结束：源不可读时不把缺失任务判为结束，保留旧基线并合并新活跃任务，恢复可读后正常判定",
+          unreadable[0].isEmpty && unreadable[1].isEmpty && unreadable[2].isEmpty
+          && unreadable[3].map(\.threadId) == ["b", "c"])
+
+    let (turnSwitch, _) = rounds([
+        Step([task("a", "旧轮标题", turnId: "t1"), task("b", "无轮次", turnId: ""), task("c", "中断换轮", turnId: "c1")]),
+        Step([task("a", "新轮标题", turnId: "t2"), task("b", "无轮次", turnId: "b2"), task("c", "中断换轮", turnId: "c2")],
+             interrupted: ["c"]),
+        Step([task("a", "新轮标题", turnId: "t2"), task("b", "无轮次", turnId: "b2"), task("c", "中断换轮", turnId: "c2")])
+    ])
+    check("本轮结束：同线程非空 turnId 变化且未中断时通知上一轮完成，空或未变或已中断时不误发",
+          turnSwitch[1].count == 1 && turnSwitch[1].first?.threadId == "a"
+          && turnSwitch[1].first?.body == "「旧轮标题」已完成本轮" && turnSwitch[2].isEmpty)
+
+    let (offNotes, offState) = rounds([
+        Step([task("a", turnId: "t1"), task("b", "第二项", turnId: "b1")], enabled: false),
+        Step([task("b", "第二项", turnId: "b2")], enabled: false)
+    ])
+    let (reopened, _) = rounds([Step([task("b", "第二项", turnId: "b2")]), Step([])], from: offState)
+    check("本轮结束：开关关闭时不通知但照常推进状态，重新打开后不补发历史结束，新结束才通知",
+          offNotes.allSatisfy(\.isEmpty) && offState.active[.completed] == ["b"]
+          && reopened.map(\.count) == [0, 1] && reopened[1].first?.threadId == "b")
+
+    scratch.removeObject(forKey: NotificationRules.completedKey)
+    let unset = NotificationRules.enabled(scratch.object(forKey: NotificationRules.completedKey))
+    scratch.set(false, forKey: NotificationRules.completedKey)
+    let storedOff = NotificationRules.enabled(scratch.object(forKey: NotificationRules.completedKey))
+    let waitingStill = NotificationRules.enabled(scratch.object(forKey: NotificationRules.waitingKey))
+    check("本轮结束开关键为 notifyCompleted，未设置默认开启，存为关闭后读出关闭且不影响其他开关",
+          NotificationRules.completedKey == "notifyCompleted" && unset && !storedOff && waitingStill)
+
+    let (ordered, cleared) = rounds([
+        Step([task("z", "  "), task("z", "重复"), task("m", "中间"), task("a", "首位")]),
+        Step([])
+    ])
+    check("本轮结束坏输入：空白标题用「未命名任务」，同线程去重，按 threadId 稳定排序且结束后状态归零",
+          ordered[1].map(\.threadId) == ["a", "m", "z"]
+          && ordered[1].last?.body == "「未命名任务」已完成本轮"
+          && cleared.count == 0 && cleared.active.isEmpty)
+
+    let (many, manyState) = rounds([
+        Step((0..<200).map { task(String(format: "t%03d", $0), "任务\($0)") }),
+        Step([])
+    ])
+    check("本轮结束：同一轮 200 项同时结束各发 1 条，顺序稳定、标识互异且状态完全清理",
+          many[1].count == 200 && many[1].first?.threadId == "t000" && many[1].last?.threadId == "t199"
+          && Set(many[1].map(\.identifier)).count == 200 && manyState.count == 0)
+}
+
+/// 009: the "异常中断" rule and four-rule combined pipeline sharing one NotificationState.
+private func checkInterruptedNotifications(_ scratch: UserDefaults) {
+    func row(_ id: String, _ turn: String = "t1", _ title: String = "整理花期记录") -> InterruptedRow {
+        InterruptedRow(threadId: id, turnId: turn, title: title)
+    }
+    func rounds(_ list: [[InterruptedRow]], enabled: Bool = true,
+                from start: NotificationState = NotificationState()) -> ([[PulseNotification]], NotificationState) {
+        var state = start
+        var out = [[PulseNotification]]()
+        for rows in list {
+            let round = NotificationRules.interrupted(previous: state, rows: rows, enabled: enabled)
+            out.append(round.notifications)
+            state = round.state
+        }
+        return (out, state)
+    }
+
+    let (entered, _) = rounds([[], [row("a", "t1", "构建检查")]])
+    let note = entered[1].first
+    check("异常中断：新进入中断区时发 1 条，标题「异常中断」，正文含任务名与中断原因",
+          entered[0].isEmpty && entered[1].count == 1 && note?.kind == .interrupted && note?.threadId == "a"
+          && note?.identifier == "interrupted.a" && note?.title == "异常中断"
+          && note?.body == "「构建检查」：进程已退出，未正常结束")
+
+    let (startup, _) = rounds([[row("a")], [row("a")]])
+    check("异常中断：启动首轮已在中断区的任务只建立基线，持续停留不补发", startup.allSatisfy(\.isEmpty))
+
+    let (steady, cleared) = rounds([[], [row("a")], [row("a")], [row("a")], []])
+    check("异常中断：同一中断持续停留不重复通知，离开中断区后从状态清除",
+          steady.map(\.count) == [0, 1, 0, 0, 0] && cleared.count == 0 && cleared.active.isEmpty)
+
+    let (newTurn, _) = rounds([[], [row("a", "t1")], [row("a", "t2")], [], [row("a", "t2")]])
+    check("异常中断：同线程新轮次再次中断或退出中断区后再出现时再次触发",
+          newTurn.map(\.count) == [0, 1, 1, 0, 1])
+
+    let (offNotes, offState) = rounds([[], [row("a", "t1")]], enabled: false)
+    let (reopened, _) = rounds([[row("a", "t1")], [row("a", "t1"), row("b", "t2", "新中断")]], from: offState)
+    check("异常中断：开关关闭时不通知但状态照常推进，重新打开后不补发历史中断，新中断才通知",
+          offNotes.allSatisfy(\.isEmpty) && offState.active[.interrupted]?.count == 1
+          && reopened.map(\.count) == [0, 1] && reopened[1].first?.threadId == "b")
+
+    scratch.removeObject(forKey: NotificationRules.interruptedKey)
+    let unset = NotificationRules.enabled(scratch.object(forKey: NotificationRules.interruptedKey))
+    scratch.set(false, forKey: NotificationRules.interruptedKey)
+    let storedOff = NotificationRules.enabled(scratch.object(forKey: NotificationRules.interruptedKey))
+    let allKeys = Set([NotificationRules.waitingKey, NotificationRules.orphanKey,
+                       NotificationRules.completedKey, NotificationRules.interruptedKey])
+    check("异常中断开关键为 notifyInterrupted，未设置默认开启，存为关闭读出关闭且四类键互不相同",
+          NotificationRules.interruptedKey == "notifyInterrupted" && unset && !storedOff && allKeys.count == 4)
+
+    let (bad, _) = rounds([[], [row("a", "t1", "  "), row("a", "t2", "重复"), row("b", "t1", "第二项")]])
+    let (many, manyState) = rounds([[], (0..<50).map { row("i\($0)", "t\($0)", "中断\($0)") }])
+    check("异常中断坏输入与顺序：空白标题用「未命名任务」，同线程同轮最多 1 条，批量按行顺序且状态有界",
+          bad[1].count == 2 && bad[1][0].body == "「未命名任务」：进程已退出，未正常结束"
+          && bad[1][1].threadId == "b" && many[1].count == 50 && many[1].first?.threadId == "i0"
+          && many[1].last?.threadId == "i49" && manyState.active[.interrupted]?.count == 50)
+
+    // Four rules chained in WaitingNotifier's order over a shared NotificationState.
+    func runAll(state: NotificationState, tasks: [NotificationInput], interrupted: [InterruptedRow],
+                waitingOn: Bool = true, orphanOn: Bool = true, completedOn: Bool = true,
+                interruptedOn: Bool = true) -> ([PulseNotification], NotificationState) {
+        let w = NotificationRules.waiting(previous: state, tasks: tasks, enabled: waitingOn)
+        let o = NotificationRules.orphan(previous: w.state, tasks: tasks, enabled: orphanOn)
+        let c = NotificationRules.completed(previous: o.state, tasks: tasks,
+                                            interruptedThreadIds: Set(interrupted.map(\.threadId)),
+                                            allReadable: true, enabled: completedOn)
+        let i = NotificationRules.interrupted(previous: c.state, rows: interrupted, enabled: interruptedOn)
+        return (w.notifications + o.notifications + c.notifications + i.notifications, i.state)
+    }
+    let reason = "31 分钟没有新记录"
+    let r1 = runAll(state: NotificationState(),
+                    tasks: [NotificationInput(threadId: "a", waiting: false, title: "任务A", turnId: "t1"),
+                            NotificationInput(threadId: "b", waiting: false, title: "任务B", turnId: "t1"),
+                            NotificationInput(threadId: "c", waiting: false, title: "任务C", turnId: "t1")],
+                    interrupted: [])
+    let r2 = runAll(state: r1.1,
+                    tasks: [NotificationInput(threadId: "a", waiting: true, title: "任务A", orphanReasons: [reason], turnId: "t1")],
+                    interrupted: [row("b", "t1", "任务B")])
+    let r3 = runAll(state: r2.1, tasks: [], interrupted: [], completedOn: false)
+    check("四类通知联跑互不干扰：首轮仅建基线，次轮分别触发等待/孤岛/正常结束/异常中断且中断不误发结束，清空后状态归零",
+          r1.0.isEmpty
+          && r2.0.map(\.identifier) == ["waiting.a", "orphan.a", "completed.c", "interrupted.b"]
+          && r3.0.isEmpty && r3.1.count == 0 && r3.1.active.isEmpty)
 }
