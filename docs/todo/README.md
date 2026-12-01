@@ -14,3 +14,6 @@
 | 008 | [Antigravity 异常中断检测、单元测试与工作流 TTY 隔离](008_agy_interrupted_and_checks/design.md) | 已放行 |
 | 009 | [完整四类系统通知：本轮结束与异常中断](009_full_notifications/design.md) | 已放行 |
 | 010 | [详情区补齐最近记录时间、会话标识与无障碍标签](010_detail_actions_and_recency/design.md) | 已放行 |
+| 011 | [只读终端按类型筛选与关键字搜索](011_console_filter_search/design.md) | 进行中 |
+| 012 | [任务面板实时搜索与「仅看需关注」筛选](012_panel_filter_search/design.md) | 进行中 |
+| 013 | [点击系统通知唤醒面板并直达对应任务](013_notification_click_focus/design.md) | 进行中 |

@@ -19,9 +19,9 @@ TaskPulse 让在同一台 Mac 上并行运行多个 Codex、Claude Code 与 Anti
 | C1 | `scripts/check-workflow.py` 在交互式终端（TTY）下稳定通过；Antigravity 支持 10 分钟异常中断检测与缓存回收；新增 `AGYChecks.swift` 覆盖轮询、子代理、等待/取消、异常中断与坏输入 | met | 008 已放行（`AGYChecks.swift` 16 项 + `check-workflow.py` TTY 隔离与 `AGYInterruptedProbe` 全绿） |
 | C2 | 系统通知补齐四类：「等你确认」「可能被遗忘」「本轮结束」「异常中断」，均默认开启、独立可关、边沿触发去重、启动不补发；面板底部紧凑展示四类开关与中文无障碍标签；Core 纯函数检查全覆盖 | met | 009 已放行（`NotificationChecks.swift` 48 项全绿，`NotificationFooter` 2×2 开关） |
 | C3 | 详情区补齐 005 设计的 `lastEvent`（最近记录距今多久，经 `durationText` 格式化）与会话标识快捷复制，补齐详情交互按钮的中文无障碍标签，并有 Core 检查覆盖 | met | 010 已放行（`DetailChecks.swift` 13 项全绿，`TaskDetailView` 补齐「最近」与「会话」行） |
-| C4 | 只读终端支持按消息类型（输入/回复/工具/输出/状态）筛选与关键字搜索，纯 Core 逻辑实现、零额外磁盘读取、不破坏自动跟随与回到底部，有检查覆盖 | unmet | 待后续波次 |
-| C5 | 任务面板支持实时搜索（`/` 或 `⌘F` 聚焦，`Esc` 清空）与「仅看需关注」筛选，保留匹配子代理的父级上下文，不改变菜单栏计数且面板收起时不增加开销，有检查覆盖 | unmet | 待后续波次 |
-| C6 | 点击系统通知横幅可唤起 TaskPulse 面板并直达对应任务（若任务仍在列表则自动选中展开，若已结束则打开面板），解析逻辑放在 Core 并有检查覆盖 | unmet | 待后续波次 |
+| C4 | 只读终端支持按消息类型（输入/回复/工具/输出/状态）筛选与关键字搜索，纯 Core 逻辑实现、零额外磁盘读取、不破坏自动跟随与回到底部，有检查覆盖 | unmet | 011 进行中 |
+| C5 | 任务面板支持实时搜索（`/` 或 `⌘F` 聚焦，`Esc` 清空）与「仅看需关注」筛选，保留匹配子代理的父级上下文，不改变菜单栏计数且面板收起时不增加开销，有检查覆盖 | unmet | 012 进行中 |
+| C6 | 点击系统通知横幅可唤起 TaskPulse 面板并直达对应任务（若任务仍在列表则自动选中展开，若已结束则打开面板），解析逻辑放在 Core 并有检查覆盖 | unmet | 013 进行中 |
 | C7 | 全量质量门禁与文档对齐：`README.md` 同步全部新行为（且不含禁用词）、`docs/todo/` 全部 `design.md` 通过 `DesignDocChecks`、`make check`（检查数高于基线 477）与 `make lint` 全绿，且本机 `build/TaskPulse.app` 已同步重启为最新主分支版本 | unmet | 终检收口 |
 
 ## 约束与不做
