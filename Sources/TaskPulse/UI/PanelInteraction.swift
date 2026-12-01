@@ -15,6 +15,8 @@ import TaskPulseCore
     /// Control just sent for a row; shown as a short acknowledgement.
     private(set) var sent: Sent?
     private(set) var collapsedGroups: Set<AgentTaskGroup.ID> = []
+    /// Whether the panel's live filter/search is currently active.
+    var hasActiveFilter = false
 
     struct Sent: Equatable {
         let row: String
@@ -24,6 +26,9 @@ import TaskPulseCore
     @ObservationIgnored private var columns: [[TaskRow]] = []
     private var rows: [TaskRow] { columns.flatMap { $0 } }
     @ObservationIgnored var perform: (TaskControl, TaskRow) -> Void = { _, _ in }
+    @ObservationIgnored var isEditingText: () -> Bool = { NSApp.keyWindow?.firstResponder is NSTextView }
+    @ObservationIgnored var onFocusFilter: (() -> Void)?
+    @ObservationIgnored var onClearFilter: (() -> Void)?
     @ObservationIgnored private var keyMonitor: Any?
     /// True while the selection came from the arrow keys; rows draw a focus ring for it.
     /// Observed, but it only changes on input events, never on the collection cycle.
@@ -173,6 +178,7 @@ import TaskPulseCore
         reconcile([])
         consoleID = nil
         sent = nil
+        hasActiveFilter = false
         if keyboardSelection { keyboardSelection = false }
         pointerAtKey = nil
     }
@@ -236,11 +242,41 @@ import TaskPulseCore
 
     /// True when the key was used here. Esc falls through to close the panel when nothing is open.
     private func handle(_ event: NSEvent) -> Bool {
-        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        handleKey(keyCode: Int(event.keyCode), modifiers: event.modifierFlags)
+    }
+
+    /// Key dispatch extracted for direct unit checks.
+    func handleKey(keyCode: Int, modifiers: NSEvent.ModifierFlags) -> Bool {
+        let flags = modifiers.intersection([.command, .option, .control, .shift])
         let command = flags == .command
-        if consoleID != nil, Int(event.keyCode) != kVK_Escape { return false }
+        if consoleID != nil, keyCode != kVK_Escape { return false }
+
+        if expanded == nil && consoleID == nil {
+            if keyCode == kVK_ANSI_F && command {
+                onFocusFilter?()
+                return true
+            }
+            if keyCode == kVK_ANSI_Slash && flags.isEmpty && !isEditingText() {
+                onFocusFilter?()
+                return true
+            }
+        }
+
+        if keyCode == kVK_Escape {
+            if consoleID != nil { consoleID = nil; return true }
+            if confirming != nil { confirming = nil; return true }
+            if expanded != nil { closeDetails(); return true }
+            if isEditingText() || hasActiveFilter {
+                onClearFilter?()
+                return true
+            }
+            return false
+        }
+
+        if isEditingText() { return false }
+
         let current = rows.first { $0.id == selected }
-        switch Int(event.keyCode) {
+        switch keyCode {
         case kVK_DownArrow where flags.isEmpty: move(vertical: 1); return true
         case kVK_RightArrow where flags.isEmpty: move(horizontal: 1); return true
         case kVK_LeftArrow where flags.isEmpty: move(horizontal: -1); return true
@@ -281,11 +317,6 @@ import TaskPulseCore
         case kVK_ANSI_3 where flags.isEmpty:
             guard confirming == nil else { return false }
             focusColumn(2); return true
-        case kVK_Escape:
-            if consoleID != nil { consoleID = nil; return true }
-            if confirming != nil { confirming = nil; return true }
-            if expanded != nil { closeDetails(); return true }
-            return false
         case kVK_ANSI_O where command:
             guard let current else { return false }
             request(.reveal, on: current); return true

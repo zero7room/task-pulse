@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Foundation
 import TaskPulseCore
 
@@ -109,6 +110,63 @@ final class GlassPanel: NSPanel {}
         keys.closeDetails()
         precondition(keys.consoleID == nil && keys.expanded == nil && keys.selected == "b")
         print("PASS T 只在详情中且没有结束确认时打开只读终端，返回列表后终端关闭")
+
+        // 012: search focus (/ and ⌘F), text editing passthrough, and layered Esc unwinding.
+        var editing = false
+        var focusCount = 0
+        var clearCount = 0
+        let filterKeys = PanelInteraction()
+        var forgotten = row("f", .claude)
+        forgotten.orphanReasons = ["长时间无新记录"]
+        filterKeys.reconcile([[row("a", .codex, waiting: true), row("b", .codex)], [forgotten], []])
+        filterKeys.isEditingText = { editing }
+        filterKeys.onFocusFilter = { focusCount += 1; editing = true }
+        filterKeys.onClearFilter = {
+            clearCount += 1
+            editing = false
+            filterKeys.hasActiveFilter = false
+        }
+        // '/' focuses search when on list and not editing text.
+        precondition(filterKeys.handleKey(keyCode: kVK_ANSI_Slash, modifiers: []) && focusCount == 1 && editing)
+        // While editing text, plain chars, '/', arrows, Return, Space, Tab are not intercepted.
+        precondition(!filterKeys.handleKey(keyCode: kVK_ANSI_Slash, modifiers: []))
+        precondition(!filterKeys.handleKey(keyCode: kVK_ANSI_W, modifiers: []))
+        precondition(!filterKeys.handleKey(keyCode: kVK_ANSI_F, modifiers: []))
+        precondition(!filterKeys.handleKey(keyCode: kVK_ANSI_1, modifiers: []))
+        precondition(!filterKeys.handleKey(keyCode: kVK_DownArrow, modifiers: []))
+        precondition(!filterKeys.handleKey(keyCode: kVK_RightArrow, modifiers: []))
+        precondition(!filterKeys.handleKey(keyCode: kVK_Return, modifiers: []))
+        precondition(!filterKeys.handleKey(keyCode: kVK_Space, modifiers: []))
+        precondition(!filterKeys.handleKey(keyCode: kVK_Tab, modifiers: []))
+        precondition(filterKeys.selected == nil && filterKeys.expanded == nil)
+        // ⌘F still focuses search even while editing text.
+        precondition(filterKeys.handleKey(keyCode: kVK_ANSI_F, modifiers: .command) && focusCount == 2)
+        // Esc exits text editing first, then falls through to close the panel.
+        precondition(filterKeys.handleKey(keyCode: kVK_Escape, modifiers: []) && clearCount == 1 && !editing)
+        precondition(!filterKeys.handleKey(keyCode: kVK_Escape, modifiers: []))
+        // Plain 'f' without editing jumps to forgotten task instead of focusing search.
+        precondition(filterKeys.handleKey(keyCode: kVK_ANSI_F, modifiers: []) && filterKeys.selected == "f" && focusCount == 2)
+        // ⌘F works from list when not editing text.
+        precondition(filterKeys.handleKey(keyCode: kVK_ANSI_F, modifiers: .command) && focusCount == 3 && editing)
+        editing = false
+        // Active filter without text focus: Esc unwinds console -> confirming -> details -> filter -> close.
+        filterKeys.hasActiveFilter = true
+        filterKeys.toggle("a")
+        filterKeys.confirming = "a"
+        filterKeys.consoleID = "a"
+        // In details/console, '/' and ⌘F do not trigger filter focus.
+        precondition(!filterKeys.handleKey(keyCode: kVK_ANSI_Slash, modifiers: []) && focusCount == 3)
+        precondition(!filterKeys.handleKey(keyCode: kVK_ANSI_F, modifiers: .command) && focusCount == 3)
+        precondition(filterKeys.handleKey(keyCode: kVK_Escape, modifiers: []) && filterKeys.consoleID == nil && filterKeys.confirming == "a")
+        precondition(filterKeys.handleKey(keyCode: kVK_Escape, modifiers: []) && filterKeys.confirming == nil && filterKeys.expanded == "a")
+        precondition(!filterKeys.handleKey(keyCode: kVK_ANSI_F, modifiers: .command) && focusCount == 3)
+        precondition(filterKeys.handleKey(keyCode: kVK_Escape, modifiers: []) && filterKeys.expanded == nil && filterKeys.hasActiveFilter)
+        precondition(filterKeys.handleKey(keyCode: kVK_Escape, modifiers: []) && clearCount == 2 && !filterKeys.hasActiveFilter)
+        precondition(!filterKeys.handleKey(keyCode: kVK_Escape, modifiers: []))
+        filterKeys.hasActiveFilter = true
+        filterKeys.close()
+        precondition(!filterKeys.hasActiveFilter)
+        print("PASS 搜索框编辑时不拦截输入与方向键，/ 与 ⌘F 聚焦搜索，Esc 逐层清空筛选后再收起面板")
 
         let tree = Snapshot(tasks: [row("nested", .codex, child: true, parent: "child"),
             row("no-link", .codex, child: true), row("b", .codex), row("a", .codex),

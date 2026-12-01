@@ -20,6 +20,8 @@ struct PanelView: View {
 
     @State private var ui: PanelInteraction
     @State private var dismissedResultID: UUID?
+    @State private var filter = PanelFilter()
+    @FocusState private var searchFocused: Bool
     @Environment(\.panelActions) private var actions
     @Environment(TaskActions.self) private var taskActions: TaskActions?
 
@@ -51,22 +53,47 @@ struct PanelView: View {
         return result
     }
 
+    private func clearFilter() {
+        filter.clear()
+        searchFocused = false
+        ui.hasActiveFilter = false
+        NSApp.keyWindow?.makeFirstResponder(nil)
+    }
+
     var body: some View {
         // Live: each moving part subscribes to its own clock (Ticking); static parts never redraw.
-        let columns = AgentColumn.all(in: snapshot, now: previewNow ?? Date().timeIntervalSince1970)
+        let filteredTasks = filter.apply(to: tasks)
+        let displaySnapshot = snapshot.map { snap in
+            filter.isActive
+                ? Snapshot(tasks: filteredTasks, interrupted: snap.interrupted, sessionsReadable: snap.sessionsReadable,
+                           daemon: snap.daemon, collectMs: snap.collectMs, claudeReadable: snap.claudeReadable,
+                           agyReadable: snap.agyReadable)
+                : snap
+        }
+        let columns = AgentColumn.all(in: displaySnapshot, now: previewNow ?? Date().timeIntervalSince1970)
         let visibleTasks = columns.map { $0.visibleTasks(collapsed: ui.collapsedGroups) }
         let groupIDs = Set(columns.flatMap { $0.groups.map(\.id) })
-        content(columns: columns)
+        content(columns: columns, filteredCount: filteredTasks.count)
             .environment(\.panelNow, live ? 0 : (previewNow ?? Date().timeIntervalSince1970))
             .environment(\.panelLive, live)
             .onAppear {
                 guard live else { return }
                 ui.perform = actions.perform
+                ui.onFocusFilter = { searchFocused = true }
+                ui.onClearFilter = { clearFilter() }
+                ui.hasActiveFilter = filter.isActive
                 ui.retainGroups(groupIDs)
                 ui.reconcile(visibleTasks)
                 ui.startKeys()
             }
-            .onDisappear { ui.close() }
+            .onDisappear {
+                filter.clear()
+                searchFocused = false
+                ui.hasActiveFilter = false
+                ui.close()
+            }
+            .onChange(of: filter) { _, newValue in ui.hasActiveFilter = newValue.isActive }
+            .onChange(of: ui.expanded) { _, newValue in if newValue != nil { searchFocused = false } }
             .onChange(of: groupIDs) { _, ids in ui.retainGroups(ids) }
             .onChange(of: visibleTasks) { _, rows in ui.reconcile(rows) }
             .onChange(of: taskActions?.lastResult?.id) { _, newID in
@@ -82,7 +109,7 @@ struct PanelView: View {
             }
     }
 
-    private func content(columns: [AgentColumn]) -> some View {
+    private func content(columns: [AgentColumn], filteredCount: Int) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if let snapshot {
                 let focused = tasks.first { $0.id == ui.expanded }
@@ -106,11 +133,14 @@ struct PanelView: View {
                         .clipped()
                         .opacity(focused == nil ? 1 : 0)
                         .accessibilityHidden(focused != nil)
+                    if focused == nil && (!tasks.isEmpty || filter.isActive) {
+                        filterBar(matched: filteredCount, total: tasks.count)
+                    }
                     Hairline()
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 ZStack {
-                    board(snapshot, columns: columns)
+                    board(snapshot, columns: columns, filteredCount: filteredCount)
                         .opacity(focused == nil ? 1 : 0)
                         .allowsHitTesting(focused == nil)
                         .accessibilityHidden(focused != nil)
@@ -224,26 +254,110 @@ struct PanelView: View {
         .accessibilityElement(children: .contain)
     }
 
+    // MARK: Filter
+
+    private func filterBar(matched: Int, total: Int) -> some View {
+        let attentionCount = waitingCount + orphanCount
+        let attentionTint = waitingCount > 0 ? Theme.amber : Theme.mist
+        let fieldShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let segmentShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        return HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(searchFocused ? Theme.ink : Theme.tertiary)
+                    .accessibilityHidden(true)
+                TextField("搜索任务、目录或活动（/）", text: $filter.query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.ink)
+                    .focused($searchFocused)
+                    .accessibilityLabel(Text(verbatim: "搜索任务、目录或活动"))
+                if !filter.query.isEmpty {
+                    Button { filter.query = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.tertiary)
+                            .frame(width: 18, height: 18)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(TactileButtonStyle())
+                    .pointingHand()
+                    .help("清空搜索词")
+                    .accessibilityLabel(Text(verbatim: "清空搜索词"))
+                }
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 26)
+            .frame(maxWidth: .infinity)
+            .background(fieldShape.fill(Theme.well))
+            .overlay(fieldShape.strokeBorder(searchFocused ? Theme.focusRing : Theme.hairlineStrong, lineWidth: 1))
+
+            HStack(spacing: 2) {
+                FilterModeButton(title: "全部", active: !filter.attentionOnly,
+                                 accessibility: "显示全部任务") {
+                    filter.attentionOnly = false
+                }
+                FilterModeButton(title: "需关注", active: filter.attentionOnly,
+                                 badge: attentionCount, badgeTint: attentionTint,
+                                 accessibility: attentionCount > 0 ? "仅看需关注任务，共 \(attentionCount) 项" : "仅看需关注任务") {
+                    filter.attentionOnly = true
+                }
+            }
+            .padding(2)
+            .frame(height: 26)
+            .background(segmentShape.fill(Theme.surface))
+            .overlay(segmentShape.strokeBorder(Theme.hairline, lineWidth: 1))
+
+            if filter.isActive {
+                Text(verbatim: "\(matched) / \(total)")
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.secondary)
+                    .fixedSize()
+                    .accessibilityLabel(Text(verbatim: "已匹配 \(matched) 项，共 \(total) 项"))
+                Button(action: clearFilter) {
+                    Text(verbatim: "清除")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.secondary)
+                        .padding(.horizontal, 7)
+                        .frame(height: 24)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.wash))
+                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+                }
+                .buttonStyle(TactileButtonStyle())
+                .pointingHand()
+                .help("清除当前筛选（Esc）")
+                .accessibilityLabel(Text(verbatim: "清除筛选"))
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.bottom, viewport.compactHeight ? 6 : 8)
+    }
+
     // MARK: Tasks
 
-    private func board(_ snapshot: Snapshot, columns: [AgentColumn]) -> some View {
-        let lost: [[InterruptedItem]] = columns.map { column in
-            let recorded: [InterruptedItem] = snapshot.interrupted.filter { $0.agent == column.agent }
-                .map { InterruptedItem(id: $0.id, title: $0.title, reason: $0.reason, at: $0.interruptedAt) }
-            return column.agent == .codex ? recorded + previewInterrupted : recorded
-        }
+    private func board(_ snapshot: Snapshot, columns: [AgentColumn], filteredCount: Int) -> some View {
+        let noMatch = filter.isActive && filteredCount == 0
+        let lost: [[InterruptedItem]] = filter.isActive
+            ? columns.map { _ in [] }
+            : columns.map { column in
+                let recorded: [InterruptedItem] = snapshot.interrupted.filter { $0.agent == column.agent }
+                    .map { InterruptedItem(id: $0.id, title: $0.title, reason: $0.reason, at: $0.interruptedAt) }
+                return column.agent == .codex ? recorded + previewInterrupted : recorded
+            }
         let populated: [Bool] = columns.indices.map { !columns[$0].groups.isEmpty || !lost[$0].isEmpty }
         // Nothing anywhere: one note for the whole board instead of three "暂无任务".
         // A column whose own records are unreadable still says so in place.
-        let quiet = !populated.contains(true) && snapshot.claudeReadable && snapshot.agyReadable
+        let quiet = !noMatch && !populated.contains(true) && snapshot.claudeReadable && snapshot.agyReadable
         let widths = PanelViewport.laneWidths(available: viewport.laneSpace, populated: populated)
         let scrolls = widths.reduce(0, +) > viewport.laneSpace + 0.5
         let lanes = HStack(alignment: .top, spacing: PanelViewport.laneGap) {
             ForEach(columns.indices, id: \.self) { index in
-                lane(columns[index], width: widths[index], lost: lost[index], snapshot: snapshot, notesEmpty: !quiet)
+                lane(columns[index], width: widths[index], lost: lost[index], snapshot: snapshot, notesEmpty: !quiet && !noMatch)
                     .frame(width: widths[index], alignment: .topLeading)
                     .overlay(alignment: .trailing) {
-                        if index < columns.count - 1 && !quiet {
+                        if index < columns.count - 1 && !quiet && !noMatch {
                             Rectangle().fill(Theme.hairline).frame(width: 1)
                                 .padding(.vertical, 6)
                                 .offset(x: PanelViewport.laneGap / 2 + 0.5)
@@ -267,7 +381,10 @@ struct PanelView: View {
             } else { lanes }
         }
         .overlay {
-            if quiet {
+            if noMatch {
+                NoMatchState(query: filter.trimmedQuery, attentionOnly: filter.attentionOnly, clear: clearFilter)
+                    .padding(.top, 36)
+            } else if quiet {
                 EmptyState(kind: snapshot.sessionsReadable ? .quiet : .unreadable)
                     .padding(.top, 36)
             }
@@ -345,7 +462,7 @@ struct PanelView: View {
     private func emptyLane(readable: Bool) -> some View {
         HStack(spacing: 6) {
             Image(systemName: readable ? "tray" : "eye.slash").font(.system(size: 10.5, weight: .medium))
-            Text(verbatim: readable ? "暂无任务" : "会话记录不可读")
+            Text(verbatim: readable ? (filter.isActive ? "无匹配任务" : "暂无任务") : "会话记录不可读")
         }
         .font(.system(size: 11.5))
         .foregroundStyle(readable ? Theme.tertiary : Theme.amber.opacity(0.9))
@@ -483,11 +600,12 @@ struct PanelView: View {
                     if !tasks.isEmpty {
                         KeyHint(keys: "←↑↓→", text: "选择")
                         KeyHint(keys: "↩", text: "详情")
+                        KeyHint(keys: "/", text: "搜索")
                         if waitingCount > 0 {
                             KeyHint(keys: "W", text: "等你确认")
                         }
                     }
-                    KeyHint(keys: "esc", text: "收起")
+                    KeyHint(keys: "esc", text: filter.isActive ? "清除筛选" : "收起")
                 }
                 Spacer(minLength: 4)
                 KeyHint(keys: "⌃⌥⌘T", text: "")
@@ -779,5 +897,105 @@ private struct EmptyState: View {
         .padding(.top, 8)
         .padding(.bottom, 14)
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct FilterModeButton: View {
+    let title: String
+    let active: Bool
+    var badge: Int = 0
+    var badgeTint: Color = Theme.amber
+    let accessibility: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text(verbatim: title)
+                    .font(.system(size: 11, weight: active ? .semibold : .medium))
+                    .lineLimit(1)
+                    .fixedSize()
+                if badge > 0 {
+                    Text(verbatim: "\(badge)")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(active ? badgeTint : badgeTint.opacity(0.85))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(badgeTint.opacity(active ? 0.22 : 0.14)))
+                }
+            }
+            .foregroundStyle(active ? Theme.ink : (hovering ? Theme.ink.opacity(0.88) : Theme.secondary))
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(shape.fill(active ? Theme.washStrong : (hovering ? Theme.wash : .clear)))
+            .overlay(shape.strokeBorder(active ? Theme.surfaceBorderHover : .clear, lineWidth: 1))
+            .contentShape(shape)
+        }
+        .buttonStyle(TactileButtonStyle())
+        .onHover { hovering = $0 }
+        .pointingHand()
+        .accessibilityLabel(Text(verbatim: accessibility))
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+private struct NoMatchState: View {
+    let query: String
+    let attentionOnly: Bool
+    let clear: () -> Void
+    @State private var hovering = false
+
+    private var subtitle: String {
+        if attentionOnly && !query.isEmpty {
+            return "当前没有同时匹配「\(query)」且需要关注的任务"
+        }
+        if attentionOnly {
+            return "目前没有等你确认或可能被遗忘的任务"
+        }
+        return "没有包含「\(query)」的任务，试试缩短关键词或清除筛选"
+    }
+
+    var body: some View {
+        let shape = Capsule()
+        VStack(spacing: 8) {
+            Image(systemName: "line.3.horizontal.decrease.circle")
+                .font(.system(size: 22, weight: .light))
+                .foregroundStyle(Theme.tertiary)
+                .accessibilityHidden(true)
+            Text(verbatim: "没有匹配的任务")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Theme.secondary)
+            Text(verbatim: subtitle)
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.tertiary)
+                .multilineTextAlignment(.center)
+            Button(action: clear) {
+                HStack(spacing: 5) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9.5, weight: .bold))
+                    Text(verbatim: "清除筛选")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .foregroundStyle(hovering ? Theme.ink : Theme.secondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(shape.fill(hovering ? Theme.washStrong : Theme.wash))
+                .overlay(shape.strokeBorder(hovering ? Theme.surfaceBorderHover : Theme.hairlineStrong, lineWidth: 1))
+                .contentShape(shape)
+            }
+            .buttonStyle(TactileButtonStyle())
+            .onHover { hovering = $0 }
+            .pointingHand()
+            .help("清除当前搜索与筛选（Esc）")
+            .accessibilityLabel(Text(verbatim: "清除筛选"))
+            .padding(.top, 2)
+        }
+        .frame(maxWidth: 360)
+        .padding(.horizontal, 28)
+        .padding(.top, 8)
+        .padding(.bottom, 14)
     }
 }
