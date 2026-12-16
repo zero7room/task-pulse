@@ -67,8 +67,7 @@ struct LockScanner {
                 if identified { liveOther[identity] = command }
                 continue
             }
-            var files = OpenThreadFiles(locksPrefix: locksPrefix, sessionsPrefix: sessionsPrefix)
-            for path in Self.openPaths(pid) { files.insert(path) }
+            let files = threadFiles(pid)
             let facts = identified ? Self.facts(info) : HostFacts()
             if includingSubagents {
                 for (id, urls) in files.otherRollouts {
@@ -98,6 +97,12 @@ struct LockScanner {
         otherProcesses = liveOther
         clients = terminals
         return result
+    }
+
+    func threadFiles(_ pid: pid_t) -> OpenThreadFiles {
+        var files = OpenThreadFiles(locksPrefix: locksPrefix, sessionsPrefix: sessionsPrefix)
+        for path in Self.openPaths(pid) { files.insert(path) }
+        return files
     }
 
     private static func openPaths(_ pid: pid_t) -> [String] {

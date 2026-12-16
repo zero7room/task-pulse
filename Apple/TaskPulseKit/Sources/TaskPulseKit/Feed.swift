@@ -40,32 +40,42 @@ public final class PulseFeed {
     public var isRunning: Bool { loop != nil }
 
     public func start(_ client: PulseClient) {
+        start(stream: { client.stream() }, poll: { try await client.snapshot() })
+    }
+
+    /// Keep both transports on the same lifecycle, including when a reply is already
+    /// queued on the main actor at the time stop() cancels its owner.
+    @discardableResult
+    package func start(stream: @escaping @MainActor () -> AsyncThrowingStream<WireSnapshot, Error>,
+                       poll: @escaping @MainActor () async throws -> WireSnapshot) -> Task<Void, Never> {
         stop()
         link = snapshot == nil ? .connecting : link
-        loop = Task { [weak self, interval, useStream] in
+        let task = Task { [weak self, interval, useStream] in
             while !Task.isCancelled, self != nil {
                 if useStream {
                     do {
-                        for try await next in client.stream() { self?.apply(next) }
-                    } catch let error as PulseError {
-                        if self?.fail(error) == false { return }
+                        for try await next in stream() {
+                            guard !Task.isCancelled else { return }
+                            self?.apply(next)
+                        }
                     } catch {
-                        if self?.fail(.unreachable(error.localizedDescription)) == false { return }
+                        guard self?.fail(error) == true else { return }
                     }
                     // A dropped stream may mean the Mac changed address; one plain request tells.
                     if Task.isCancelled { return }
                 }
                 do {
-                    let next = try await client.snapshot()
+                    let next = try await poll()
+                    guard !Task.isCancelled else { return }
                     self?.apply(next)
-                } catch let error as PulseError {
-                    if self?.fail(error) == false { return }
                 } catch {
-                    if self?.fail(.unreachable(error.localizedDescription)) == false { return }
+                    guard self?.fail(error) == true else { return }
                 }
                 try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
             }
         }
+        loop = task
+        return task
     }
 
     public func stop() {
@@ -88,13 +98,16 @@ public final class PulseFeed {
         stop()
         snapshot = nil
         receivedAt = nil
+        clock = MacClock()
         link = .idle
         lastError = nil
         onChange?(self)
     }
 
     /// Returns false when polling should stop.
-    private func fail(_ error: PulseError) -> Bool {
+    private func fail(_ cause: Error) -> Bool {
+        guard !Task.isCancelled else { return false }
+        let error = cause as? PulseError ?? .unreachable(cause.localizedDescription)
         lastError = error
         if error == .unauthorized {
             link = .unauthorized

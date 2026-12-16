@@ -19,22 +19,31 @@ struct PanelView: View {
     var previewInterrupted: [InterruptedItem] = []
 
     @State private var ui: PanelInteraction
+    private let quotas: QuotaMonitor
+    private let pollsQuotas: Bool
+    @AppStorage("quotaOnline") private var quotaOnline = false
+    private struct QuotaRequest: Equatable {
+        let online: Bool
+        let revision: Int
+    }
     @State private var dismissedResultID: UUID?
-    @State private var filter = PanelFilter()
     @FocusState private var searchFocused: Bool
     @Environment(\.panelActions) private var actions
     @Environment(TaskActions.self) private var taskActions: TaskActions?
 
     init(snapshot: Snapshot?, pulses: [TimeInterval] = [], live: Bool = true, previewNow: TimeInterval? = nil,
-         interaction: PanelInteraction? = nil, viewport: PanelViewport = PanelViewport()) {
+         interaction: PanelInteraction? = nil, viewport: PanelViewport = PanelViewport(), quotas: QuotaMonitor? = nil) {
         self.viewport = viewport
         self.snapshot = snapshot
         self.pulses = pulses
         self.live = live
         self.previewNow = previewNow
+        self.quotas = quotas ?? QuotaMonitor()
+        self.pollsQuotas = live && quotas != nil && PanelPreview.liveDemo == nil
         _ui = State(initialValue: interaction ?? PanelInteraction())
     }
 
+    private var filter: PanelFilter { ui.filter }
     private var tasks: [TaskRow] { snapshot?.tasks ?? [] }
     /// The header number uses the menu bar's count: reopened turns are listed but not counted.
     private var counted: [TaskRow] { snapshot?.countedTasks ?? [] }
@@ -54,10 +63,15 @@ struct PanelView: View {
     }
 
     private func clearFilter() {
-        filter.clear()
+        ui.filter.clear()
         searchFocused = false
-        ui.hasActiveFilter = false
         NSApp.keyWindow?.makeFirstResponder(nil)
+    }
+
+    /// A hidden duplicate still invalidates a control on a visible row.
+    private struct PanelRows: Equatable {
+        let all: [TaskRow]
+        let visible: [[TaskRow]]
     }
 
     var body: some View {
@@ -70,32 +84,39 @@ struct PanelView: View {
                            agyReadable: snap.agyReadable)
                 : snap
         }
-        let columns = AgentColumn.all(in: displaySnapshot, now: previewNow ?? Date().timeIntervalSince1970)
+        let now = previewNow ?? Date().timeIntervalSince1970
+        let columns = AgentColumn.all(in: displaySnapshot, now: now)
         let visibleTasks = columns.map { $0.visibleTasks(collapsed: ui.collapsedGroups) }
-        let groupIDs = Set(columns.flatMap { $0.groups.map(\.id) })
-        content(columns: columns, filteredCount: filteredTasks.count)
+        content(columns: columns, filteredCount: filteredTasks.count, visibleTasks: visibleTasks)
             .environment(\.panelNow, live ? 0 : (previewNow ?? Date().timeIntervalSince1970))
             .environment(\.panelLive, live)
+            .task(id: QuotaRequest(online: quotaOnline, revision: quotas.revision)) {
+                guard pollsQuotas else { return }
+                await quotas.poll(online: quotaOnline)
+            }
             .onAppear {
                 guard live else { return }
                 ui.perform = actions.perform
                 ui.onFocusFilter = { searchFocused = true }
                 ui.onClearFilter = { clearFilter() }
-                ui.hasActiveFilter = filter.isActive
-                ui.retainGroups(groupIDs)
-                ui.reconcile(visibleTasks)
                 ui.startKeys()
             }
             .onDisappear {
-                filter.clear()
                 searchFocused = false
-                ui.hasActiveFilter = false
                 ui.close()
             }
-            .onChange(of: filter) { _, newValue in ui.hasActiveFilter = newValue.isActive }
             .onChange(of: ui.expanded) { _, newValue in if newValue != nil { searchFocused = false } }
-            .onChange(of: groupIDs) { _, ids in ui.retainGroups(ids) }
-            .onChange(of: visibleTasks) { _, rows in ui.reconcile(rows) }
+            .onChange(of: ui.showingQuotas) { _, open in if open { searchFocused = false } }
+            .onChange(of: tasks, initial: true) { _, _ in
+                guard live else { return }
+                if pollsQuotas { quotas.activeRollouts = tasks.filter { $0.agent == .codex }.compactMap(\.transcriptURL) }
+                // A group is gone only when it disappears from the full snapshot.
+                let all = filter.isActive ? AgentColumn.all(in: snapshot, now: now) : columns
+                ui.retainGroups(Set(all.flatMap { $0.groups.map(\.id) }))
+            }
+            .onChange(of: PanelRows(all: tasks, visible: visibleTasks), initial: true) { _, rows in
+                ui.reconcile(rows.visible, allTasks: rows.all)
+            }
             .onChange(of: taskActions?.lastResult?.id) { _, newID in
                 guard live, let newID, let result = taskActions?.lastResult else { return }
                 dismissedResultID = nil
@@ -109,10 +130,10 @@ struct PanelView: View {
             }
     }
 
-    private func content(columns: [AgentColumn], filteredCount: Int) -> some View {
+    private func content(columns: [AgentColumn], filteredCount: Int, visibleTasks: [[TaskRow]]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if let snapshot {
-                let focused = tasks.first { $0.id == ui.expanded }
+                let focused = ui.detailTask(in: tasks)
                 VStack(spacing: 0) {
                     // Header from the left edge (same 20-point inset as the metrics below),
                     // trace pinned right at a fixed width; the headline truncates, never the trace.
@@ -133,25 +154,37 @@ struct PanelView: View {
                         .clipped()
                         .opacity(focused == nil ? 1 : 0)
                         .accessibilityHidden(focused != nil)
+                    if focused == nil && !ui.showingQuotas {
+                        QuotaStrip(monitor: quotas, width: viewport.width) { ui.showingQuotas = true }
+                    }
                     if focused == nil && (!tasks.isEmpty || filter.isActive) {
                         filterBar(matched: filteredCount, total: tasks.count)
                     }
                     Hairline()
                 }
                 .fixedSize(horizontal: false, vertical: true)
+                .frame(height: ui.showingQuotas ? 0 : nil)
+                .clipped()
+                .allowsHitTesting(!ui.showingQuotas)
+                .disabled(ui.showingQuotas || ui.confirmingPairingReset || ui.confirming != nil)
+                .accessibilityHidden(ui.showingQuotas)
                 ZStack {
                     board(snapshot, columns: columns, filteredCount: filteredCount)
-                        .opacity(focused == nil ? 1 : 0)
-                        .allowsHitTesting(focused == nil)
-                        .accessibilityHidden(focused != nil)
-                    if let row = focused {
+                        .opacity(focused == nil && !ui.showingQuotas ? 1 : 0)
+                        .allowsHitTesting(focused == nil && !ui.showingQuotas)
+                        .accessibilityHidden(focused != nil || ui.showingQuotas)
+                        .disabled(ui.showingQuotas)
+                    if ui.showingQuotas {
+                        QuotaDashboard(monitor: quotas, online: pollsQuotas ? $quotaOnline : .constant(false),
+                                       width: viewport.width) { ui.showingQuotas = false }
+                    } else if let row = focused {
                         let hostCount = row.pid.map { pid in tasks.filter { $0.pid == pid }.count } ?? 0
                         if ui.consoleID == row.id {
                             SessionConsoleView(row: row, exclusiveHost: hostCount == 1) { ui.consoleID = nil }
                                 .id(row.id)
                                 .transition(.opacity)
                         } else {
-                            let ordered = columns.flatMap { $0.visibleTasks(collapsed: ui.collapsedGroups) }
+                            let ordered = visibleTasks.flatMap { $0 }
                             let pos = ordered.firstIndex(where: { $0.id == row.id }).map { (index: $0 + 1, total: ordered.count) }
                             TaskDetailView(item: PanelRow(row, now: previewNow ?? Date().timeIntervalSince1970),
                                            sharedHost: max(0, hostCount - 1), compact: viewport.compactDetail,
@@ -161,6 +194,7 @@ struct PanelView: View {
                         }
                     }
                 }
+                .disabled(ui.confirmingPairingReset)
                 .animation(navigation, value: focused?.id)
                 .animation(navigation, value: ui.consoleID)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -172,7 +206,9 @@ struct PanelView: View {
                     .padding(.bottom, 8)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
-                footer(snapshot).fixedSize(horizontal: false, vertical: true)
+                if !ui.showingQuotas {
+                    footer(snapshot, visibleTasks: visibleTasks).fixedSize(horizontal: false, vertical: true)
+                }
             } else {
                 EmptyState(kind: .loading).frame(maxHeight: .infinity)
             }
@@ -185,12 +221,12 @@ struct PanelView: View {
         .environment(\.colorScheme, .dark)
     }
 
-    /// Specular rim: brighter along the top edge, like light catching the glass.
+    /// Crisp hairline border for dark glass surfaces.
     private var rim: some View {
         RoundedRectangle(cornerRadius: Theme.windowRadius, style: .continuous)
-            .strokeBorder(LinearGradient(stops: [.init(color: Color.white.opacity(0.28), location: 0),
-                                                 .init(color: Color.white.opacity(0.09), location: 0.25),
-                                                 .init(color: Color.white.opacity(0.055), location: 1)],
+            .strokeBorder(LinearGradient(stops: [.init(color: Theme.hairlineStrong, location: 0),
+                                                 .init(color: Theme.hairline, location: 0.35),
+                                                 .init(color: Theme.hairline.opacity(0.8), location: 1)],
                                          startPoint: .top, endPoint: .bottom), lineWidth: 1)
             .allowsHitTesting(false)
     }
@@ -267,14 +303,14 @@ struct PanelView: View {
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(searchFocused ? Theme.ink : Theme.tertiary)
                     .accessibilityHidden(true)
-                TextField("搜索任务、目录或活动（/）", text: $filter.query)
+                TextField("搜索任务、目录或活动（/）", text: $ui.filter.query)
                     .textFieldStyle(.plain)
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.ink)
                     .focused($searchFocused)
                     .accessibilityLabel(Text(verbatim: "搜索任务、目录或活动"))
                 if !filter.query.isEmpty {
-                    Button { filter.query = "" } label: {
+                    Button { ui.filter.query = "" } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 11))
                             .foregroundStyle(Theme.tertiary)
@@ -296,12 +332,12 @@ struct PanelView: View {
             HStack(spacing: 2) {
                 FilterModeButton(title: "全部", active: !filter.attentionOnly,
                                  accessibility: "显示全部任务") {
-                    filter.attentionOnly = false
+                    ui.filter.attentionOnly = false
                 }
                 FilterModeButton(title: "需关注", active: filter.attentionOnly,
                                  badge: attentionCount, badgeTint: attentionTint,
                                  accessibility: attentionCount > 0 ? "仅看需关注任务，共 \(attentionCount) 项" : "仅看需关注任务") {
-                    filter.attentionOnly = true
+                    ui.filter.attentionOnly = true
                 }
             }
             .padding(2)
@@ -315,20 +351,22 @@ struct PanelView: View {
                     .monospacedDigit()
                     .foregroundStyle(Theme.secondary)
                     .fixedSize()
-                    .accessibilityLabel(Text(verbatim: "已匹配 \(matched) 项，共 \(total) 项"))
-                Button(action: clearFilter) {
-                    Text(verbatim: "清除")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Theme.secondary)
-                        .padding(.horizontal, 7)
-                        .frame(height: 24)
-                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.wash))
-                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+                    .accessibilityLabel(Text(verbatim: "筛选结果 \(matched) 项，共 \(total) 项"))
+                if matched > 0 {
+                    Button(action: clearFilter) {
+                        Text(verbatim: "清除")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Theme.secondary)
+                            .padding(.horizontal, 7)
+                            .frame(height: 24)
+                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.wash))
+                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+                    }
+                    .buttonStyle(TactileButtonStyle())
+                    .pointingHand()
+                    .help("清除当前筛选（Esc）")
+                    .accessibilityLabel(Text(verbatim: "清除筛选"))
                 }
-                .buttonStyle(TactileButtonStyle())
-                .pointingHand()
-                .help("清除当前筛选（Esc）")
-                .accessibilityLabel(Text(verbatim: "清除筛选"))
             }
         }
         .padding(.horizontal, 20)
@@ -372,8 +410,8 @@ struct PanelView: View {
             if scrolls {
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal) { lanes }
-                        .onChange(of: ui.selected) { _, id in
-                            if ui.keyboardSelection, let column = columns.first(where: { $0.rows.contains { $0.id == id } }) {
+                        .onChange(of: ui.expanded == nil ? ui.selected : nil, initial: true) { _, id in
+                            if ui.keyboardSelection, let id, let column = columns.first(where: { $0.rows.contains { $0.id == id } }) {
                                 proxy.scrollTo(column.agent, anchor: .center)
                             }
                         }
@@ -417,7 +455,9 @@ struct PanelView: View {
             ScrollViewReader { proxy in
                 ScrollView { rows.padding(.bottom, 10) }
                     .scrollBounceBehavior(.basedOnSize)
-                    .onChange(of: ui.selected) { _, id in
+                    // The board stays mounted behind details. Wait for its normal height
+                    // before revealing the keyboard selection, including a notification target.
+                    .onChange(of: ui.expanded == nil ? ui.selected : nil, initial: true) { _, id in
                         if ui.keyboardSelection, let id, column.rows.contains(where: { $0.id == id }) {
                             withAnimation(navigation) { proxy.scrollTo(id) }
                         }
@@ -427,25 +467,32 @@ struct PanelView: View {
     }
 
     private func laneHeader(_ column: AgentColumn) -> some View {
+        let name = column.agent == .claude ? "Claude Code" : column.agent.displayName
         let waiting = column.waitingCount
         let collapsible = column.groups.filter { !$0.children.isEmpty }
         let allCollapsed = !collapsible.isEmpty && collapsible.allSatisfy { ui.collapsedGroups.contains($0.id) }
         return HStack(spacing: 7) {
-            AgentEmblem(agent: column.agent, size: 18)
-            Text(verbatim: column.agent == .claude ? "Claude Code" : column.agent.displayName)
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(column.count > 0 ? Theme.ink : Theme.secondary)
-                .lineLimit(1)
-            // The count turns amber when something in this column waits; the section title
-            // below says how many, so the header does not repeat it in words.
-            Text(verbatim: "\(column.count)").font(.system(size: 11, weight: .semibold, design: .rounded)).monospacedDigit()
-                .foregroundStyle(waiting > 0 ? Theme.amber : (column.count > 0 ? Theme.ink : Theme.tertiary))
-                .padding(.horizontal, 6.5).padding(.vertical, 2)
-                .background(Capsule().fill(waiting > 0 ? Theme.amber.opacity(0.16) : Theme.washStrong))
-                .overlay(Capsule().strokeBorder(waiting > 0 ? Theme.amber.opacity(0.32) : .clear, lineWidth: 1))
+            HStack(spacing: 7) {
+                AgentEmblem(agent: column.agent, size: 18)
+                Text(verbatim: name)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(column.count > 0 ? Theme.ink : Theme.secondary)
+                    .lineLimit(1)
+                // The count turns amber when something in this column waits; the section title
+                // below says how many, so the header does not repeat it in words.
+                Text(verbatim: "\(column.count)").font(.system(size: 11, weight: .semibold, design: .rounded)).monospacedDigit()
+                    .foregroundStyle(waiting > 0 ? Theme.amber : (column.count > 0 ? Theme.ink : Theme.tertiary))
+                    .padding(.horizontal, 6.5).padding(.vertical, 2)
+                    .background(Capsule().fill(waiting > 0 ? Theme.amber.opacity(0.16) : Theme.washStrong))
+                    .overlay(Capsule().strokeBorder(waiting > 0 ? Theme.amber.opacity(0.32) : .clear, lineWidth: 1))
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: name))
+            .accessibilityValue(Text(verbatim: waiting > 0 ? "进行中 \(column.count) 项，\(waiting) 项等你确认" : "进行中 \(column.count) 项"))
+            .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             if !collapsible.isEmpty {
-                LaneFoldButton(collapsed: allCollapsed) {
+                LaneFoldButton(columnName: name, collapsed: allCollapsed) {
                     withAnimation(live ? .easeOut(duration: 0.16) : nil) {
                         ui.setGroups(collapsible, collapsed: !allCollapsed)
                     }
@@ -453,10 +500,6 @@ struct PanelView: View {
             }
         }
         .padding(.horizontal, 10).frame(height: 30)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: column.agent == .claude ? "Claude Code" : column.agent.displayName))
-        .accessibilityValue(Text(verbatim: waiting > 0 ? "进行中 \(column.count) 项，\(waiting) 项等你确认" : "进行中 \(column.count) 项"))
-        .accessibilityAddTraits(.isHeader)
     }
 
     private func emptyLane(readable: Bool) -> some View {
@@ -566,14 +609,14 @@ struct PanelView: View {
 
     // MARK: Footer
 
-    private func footer(_ snapshot: Snapshot) -> some View {
+    private func footer(_ snapshot: Snapshot, visibleTasks: [[TaskRow]]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Hairline()
             let notes = VStack(alignment: .leading, spacing: 4) {
                 ForEach(snapshot.approvalNotes, id: \.self) { note in
                     Label(note, systemImage: "eye.slash").font(.system(size: 10.5)).foregroundStyle(Theme.tertiary)
                 }
-                PairingFooter()
+                PairingFooter(ui: ui)
             }
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .top) {
@@ -587,7 +630,9 @@ struct PanelView: View {
             .padding(.top, 9)
             HStack(alignment: .center, spacing: 10) {
                 // Hints follow the current layer: list → details → terminal.
-                if ui.consoleID != nil {
+                if ui.confirmingPairingReset {
+                    KeyHint(keys: "esc", text: "取消重置")
+                } else if ui.consoleID != nil {
                     KeyHint(keys: "esc", text: "返回详情")
                 } else if ui.confirming != nil {
                     KeyHint(keys: "⌘↩", text: "确认结束")
@@ -597,11 +642,11 @@ struct PanelView: View {
                     KeyHint(keys: "T", text: "只读终端")
                     KeyHint(keys: "esc", text: "返回列表")
                 } else {
-                    if !tasks.isEmpty {
+                    if visibleTasks.contains(where: { !$0.isEmpty }) {
                         KeyHint(keys: "←↑↓→", text: "选择")
                         KeyHint(keys: "↩", text: "详情")
                         KeyHint(keys: "/", text: "搜索")
-                        if waitingCount > 0 {
+                        if visibleTasks.contains(where: { $0.contains(where: \.waiting) }) {
                             KeyHint(keys: "W", text: "等你确认")
                         }
                     }
@@ -709,6 +754,7 @@ private struct GroupToggle: View {
 }
 
 private struct LaneFoldButton: View {
+    let columnName: String
     let collapsed: Bool
     let action: () -> Void
     @State private var hovering = false
@@ -726,7 +772,7 @@ private struct LaneFoldButton: View {
         .onHover { hovering = $0 }
         .pointingHand()
         .help(collapsed ? "展开本列全部子代理" : "收起本列全部子代理")
-        .accessibilityLabel(Text(verbatim: collapsed ? "展开本列全部子代理" : "收起本列全部子代理"))
+        .accessibilityLabel(Text(verbatim: collapsed ? "展开 \(columnName) 全部子代理" : "收起 \(columnName) 全部子代理"))
     }
 }
 

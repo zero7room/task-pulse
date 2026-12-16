@@ -94,6 +94,15 @@ public struct DaemonClient {
         } catch { return DaemonStatus(connected: false) }
     }
 
+    /// Separate opt-in request. The task collector never waits for an account refresh.
+    package func quota() -> ProviderQuota? {
+        do {
+            var session = try Session(path: path, seconds: statusTimeout)
+            let limits = try session.call("account/rateLimits/read", [:])
+            return QuotaParser.daemon(limits, now: Date().timeIntervalSince1970)
+        } catch { return nil }
+    }
+
     /// Stops one turn: `turn/interrupt`, and with `cleanBackground` also `thread/backgroundTerminals/clean`
     /// (commands the thread left running). The daemon and other threads are untouched.
     /// Returns nil on success, otherwise a reason for the user.

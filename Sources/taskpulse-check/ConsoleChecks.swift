@@ -36,6 +36,24 @@ func checkSessionConsole(_ scratch: URL) throws {
     try handle.close()
     try reader.update(file, agent: .agy)
     check("AGI CLI 重写同一条记录时刷新原对话", reader.lines.map(\.text) == ["核对项目", "开始重新检查这项任务", "测试通过"])
+    let stable = reader.lines
+    try agyPrompt.write(to: file, options: .atomic)
+    for shortRead in [true, false] {
+        var retry = false
+        do {
+            try reader.update(file, agent: .agy) { handle, count in
+                let bytes = try handle.read(upToCount: shortRead ? count - 1 : count)
+                if !shortRead {
+                    try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)],
+                                                         ofItemAtPath: file.path)
+                }
+                return bytes
+            }
+        } catch let error as POSIXError where error.code == .EAGAIN { retry = true }
+        check("AGY 终端\(shortRead ? "短读" : "读取中版本变化")时保留完整内容并要求重试", retry && reader.lines == stable)
+    }
+    try reader.update(file, agent: .agy)
+    check("AGY 终端重试无需新写入即可恢复", reader.lines.map(\.text) == ["核对项目"])
     var large = Data(repeating: 65, count: 300_000)
     large.append(10)
     for _ in 0..<130 { large += prompt }

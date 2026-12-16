@@ -101,11 +101,10 @@ private struct ClaudeSubagentTranscript {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         let current = try FileStamp(file)
-        let end = try file.seekToEnd()
-        if current != stamp || end < cursor.offset || (end == cursor.offset && current.modifiedAt != stamp?.modifiedAt) {
+        let end = current.length
+        if current.needsReplay(after: stamp, consumed: cursor.offset) {
             self = Self()
         }
-        stamp = current
         var next = cursor
         let decoder = JSONDecoder()
         try next.read(file, through: end) { line in
@@ -128,6 +127,7 @@ private struct ClaudeSubagentTranscript {
             }
         }
         cursor = next
+        stamp = current
         guard let lastInput else { return nil }
         let reportedWindow = lastInput.model != nil && lastInput.model == hostReading?.modelID ? hostReading?.window : nil
         return ContextUsage(tokens: lastInput.tokens, window: reportedWindow ?? Self.defaultWindow(for: lastInput.model))
@@ -151,17 +151,20 @@ private struct ClaudeSubagentTranscript {
 
 /// Cheap file identity, birth and change times; no conversation content or open file descriptor.
 struct SubagentFileInfo: Equatable {
-    let inode: ino_t
+    private let version: FileStamp
     let size: off_t
     let created: TimeInterval
-    let modified: TimeInterval
+    var modified: TimeInterval { version.modifiedAt }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.created == rhs.created && lhs.version.matchesVersion(rhs.version)
+    }
 
     init?(_ url: URL) {
         var info = stat()
         guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
-        inode = info.st_ino
+        version = FileStamp(info)
         size = info.st_size
         created = Double(info.st_birthtimespec.tv_sec) + Double(info.st_birthtimespec.tv_nsec) / 1e9
-        modified = Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9
     }
 }

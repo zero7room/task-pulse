@@ -5,18 +5,53 @@ import TaskPulseCore
 
 /// Selection, task details and group disclosure for the panel.
 @Observable final class PanelInteraction {
+    private enum NotificationFocus {
+        case pending(NotificationTarget)
+        case opened(NotificationTarget)
+    }
+    private var notificationFocus: NotificationFocus?
+    var showingQuotas = false
+
     /// Row under the pointer or chosen with the arrow keys.
     var selected: String?
     /// Row whose details and controls are shown.
-    var expanded: String? { didSet { if oldValue != expanded { consoleID = nil } } }
-    var consoleID: String?
-    /// Row showing the "end process" confirmation.
-    var confirming: String?
+    var expanded: String? {
+        didSet {
+            if oldValue != expanded {
+                notificationFocus = nil
+                cancelTermination()
+                cancelPairingReset()
+                consoleID = nil
+            }
+        }
+    }
+    var consoleID: String? { didSet { if oldValue != consoleID { cancelPairingReset() } } }
+    /// The question authorizes only the turn and host the user actually saw.
+    private var terminationTarget: TaskActionTarget?
+    var confirming: String? { terminationTarget?.threadId }
+    private var pendingPairingCode: String?
+    var confirmingPairingReset: Bool { pendingPairingCode != nil }
     /// Control just sent for a row; shown as a short acknowledgement.
     private(set) var sent: Sent?
-    private(set) var collapsedGroups: Set<AgentTaskGroup.ID> = []
-    /// Whether the panel's live filter/search is currently active.
-    var hasActiveFilter = false
+    // A new search reveals all hits. Disclosures made within it survive sampling
+    // but never overwrite the user's choices on the unfiltered board.
+    private var boardCollapsed: Set<AgentTaskGroup.ID> = []
+    private var filteredCollapsed: Set<AgentTaskGroup.ID> = []
+    var filter = PanelFilter() {
+        didSet {
+            guard !filteredCollapsed.isEmpty else { return }
+            if oldValue.attentionOnly != filter.attentionOnly ||
+                searchTerms(oldValue.query) != searchTerms(filter.query) {
+                filteredCollapsed.removeAll()
+            }
+        }
+    }
+    var hasActiveFilter: Bool { filter.isActive }
+    var collapsedGroups: Set<AgentTaskGroup.ID> { hasActiveFilter ? filteredCollapsed : boardCollapsed }
+
+    private func searchTerms(_ text: String) -> Set<Substring> {
+        Set(text.localizedLowercase.split(whereSeparator: \.isWhitespace))
+    }
 
     struct Sent: Equatable {
         let row: String
@@ -24,6 +59,8 @@ import TaskPulseCore
     }
 
     @ObservationIgnored private var columns: [[TaskRow]] = []
+    // Filtering can hide another agent's task with the same thread ID.
+    @ObservationIgnored private var allTasks: [TaskRow] = []
     private var rows: [TaskRow] { columns.flatMap { $0 } }
     @ObservationIgnored var perform: (TaskControl, TaskRow) -> Void = { _, _ in }
     @ObservationIgnored var isEditingText: () -> Bool = { NSApp.keyWindow?.firstResponder is NSTextView }
@@ -50,7 +87,7 @@ import TaskPulseCore
         guard !all.isEmpty else { return }
         if !keyboardSelection { keyboardSelection = true }
         pointerAtKey = pointer()
-        confirming = nil
+        cancelTermination()
         let currentIndex = selected.flatMap { id in all.firstIndex(where: { $0.id == id }) }
         let nextIndex: Int
         if let currentIndex {
@@ -67,7 +104,7 @@ import TaskPulseCore
     func focusNext(where predicate: (TaskRow) -> Bool, openIfAlreadySelected: Bool = false) {
         let matching = rows.filter(predicate)
         guard !matching.isEmpty else { return }
-        confirming = nil
+        cancelTermination()
         consoleID = nil
         if let selected, let current = matching.firstIndex(where: { $0.id == selected }) {
             if openIfAlreadySelected && matching.count == 1 && expanded == nil {
@@ -93,31 +130,79 @@ import TaskPulseCore
         guard columns.indices.contains(index), let first = columns[index].first else { return }
         if !keyboardSelection { keyboardSelection = true }
         pointerAtKey = pointer()
-        confirming = nil
+        cancelTermination()
         selected = first.id
         if expanded != nil { expanded = first.id }
     }
 
     /// Expands or collapses every collapsible subagent group in a column at once.
     func setGroups(_ groups: [AgentTaskGroup], collapsed: Bool) {
+        var ids = collapsedGroups
         if collapsed {
             for group in groups {
-                collapsedGroups.insert(group.id)
+                ids.insert(group.id)
                 let children = Set(group.children.map(\.id))
                 if let selected, children.contains(selected) { self.selected = group.parent?.id }
                 if let expanded, children.contains(expanded) { self.expanded = nil }
-                if let confirming, children.contains(confirming) { self.confirming = nil }
             }
         } else {
-            for group in groups { collapsedGroups.remove(group.id) }
+            for group in groups { ids.remove(group.id) }
         }
+        if hasActiveFilter { filteredCollapsed = ids } else { boardCollapsed = ids }
     }
 
-    init(selected: String? = nil, expanded: String? = nil, confirming: String? = nil, keyboard: Bool = false) {
+    init(selected: String? = nil, expanded: String? = nil, keyboard: Bool = false) {
         self.selected = selected
         self.expanded = expanded
-        self.confirming = confirming
         keyboardSelection = keyboard && selected != nil
+    }
+
+    /// A notification starts a new navigation, independent of the board's temporary filters.
+    func openNotification(_ target: NotificationTarget?, tasks: [TaskRow]?) {
+        showingQuotas = false
+        notificationFocus = nil
+        cancelPairingReset()
+        cancelTermination()
+        consoleID = nil
+        expanded = nil
+        selected = nil
+        keyboardSelection = false
+        pointerAtKey = nil
+        filter.clear()
+        guard let target else { return }
+        notificationFocus = .pending(target)
+        if let tasks { resolvePendingNotification(in: tasks) }
+    }
+
+    /// Consume the latest click on the first snapshot, including an empty one.
+    func resolvePendingNotification(in tasks: [TaskRow]) {
+        guard case .pending(let target) = notificationFocus else { return }
+        notificationFocus = nil
+        guard selected == nil, expanded == nil, !hasActiveFilter, !confirmingPairingReset,
+              let row = target.resolve(in: tasks) else { return }
+        keyboardSelection = true
+        pointerAtKey = pointer()
+        selected = row.id
+        expanded = row.id
+        // Bind even a legacy click to the resolved agent until the user moves on.
+        notificationFocus = .opened(NotificationTarget(threadId: row.id, agent: row.agent))
+    }
+
+    func cancelNotificationFocus() {
+        if case .opened = notificationFocus {
+            expanded = nil
+            selected = nil
+            keyboardSelection = false
+            pointerAtKey = nil
+        }
+        notificationFocus = nil
+    }
+
+    /// SwiftUI reads the detail row before onChange reconciles a replacement snapshot.
+    func detailTask(in tasks: [TaskRow]) -> TaskRow? {
+        guard let expanded else { return nil }
+        if case .opened(let target) = notificationFocus { return target.resolve(in: tasks) }
+        return tasks.first { $0.id == expanded }
     }
 
     // MARK: Pointer
@@ -138,7 +223,7 @@ import TaskPulseCore
     /// Opens the read-only terminal of the task whose details are shown. Not while a
     /// process-ending confirmation is open, so a stray key cannot hide that question.
     @discardableResult func openConsole() -> Bool {
-        guard let expanded, confirming == nil else { return false }
+        guard let expanded, confirming == nil, !confirmingPairingReset else { return false }
         consoleID = expanded
         return true
     }
@@ -149,56 +234,90 @@ import TaskPulseCore
         } else {
             expanded = id
             selected = id
-            confirming = nil
         }
     }
 
     func closeDetails() {
         if let expanded { selected = expanded }
         expanded = nil
-        confirming = nil
     }
 
     func toggleGroup(_ group: AgentTaskGroup) {
-        if collapsedGroups.remove(group.id) != nil { return }
-        collapsedGroups.insert(group.id)
-        let children = Set(group.children.map(\.id))
-        if let selected, children.contains(selected) { self.selected = group.parent?.id }
-        if let expanded, children.contains(expanded) { self.expanded = nil }
-        if let confirming, children.contains(confirming) { self.confirming = nil }
+        setGroups([group], collapsed: !collapsedGroups.contains(group.id))
     }
 
     func retainGroups(_ ids: Set<AgentTaskGroup.ID>) {
-        let retained = collapsedGroups.intersection(ids)
-        if retained != collapsedGroups { collapsedGroups = retained }
+        if !boardCollapsed.isSubset(of: ids) { boardCollapsed.formIntersection(ids) }
+        if !filteredCollapsed.isSubset(of: ids) { filteredCollapsed.formIntersection(ids) }
     }
 
     func close() {
+        showingQuotas = false
+        cancelNotificationFocus()
         stopKeys()
+        cancelPairingReset()
         reconcile([])
         consoleID = nil
         sent = nil
-        hasActiveFilter = false
+        filter.clear()
         if keyboardSelection { keyboardSelection = false }
         pointerAtKey = nil
     }
 
-    /// Runs a control from a button or a shortcut. Ending a process only opens the confirmation.
-    func request(_ control: TaskControl, on row: TaskRow) {
-        guard row.controls.contains(control) else { return }
-        if control == .terminate {
-            expanded = row.id
-            selected = row.id
-            confirming = row.id
-            return
-        }
-        send(control, row)
+    // Bind the question to the code the user saw. A stale or repeated click
+    // must never reset a new code, or run alongside a process confirmation.
+    func requestPairingReset(code: String) {
+        guard confirming == nil, !confirmingPairingReset else { return }
+        pendingPairingCode = code
     }
 
-    func confirmTerminate(_ row: TaskRow) {
-        guard confirming == row.id, row.controls.contains(.terminate) else { return }
-        confirming = nil
-        send(.terminate, row)
+    func cancelPairingReset() {
+        pendingPairingCode = nil
+    }
+
+    func confirmPairingReset(currentCode: String?, reset: () -> Void) {
+        guard let pendingPairingCode else { return }
+        cancelPairingReset()
+        guard confirming == nil, pendingPairingCode == currentCode else { return }
+        reset()
+    }
+
+    /// Never authorize from the rendered row alone. Its button can outlive a refresh.
+    private func currentRow(for target: TaskActionTarget, control: TaskControl) -> TaskRow? {
+        let matches = allTasks.filter { $0.id == target.threadId }
+        guard matches.count == 1, let row = matches.first,
+              TaskActionTarget(row) == target, row.controls.contains(control),
+              rows.contains(where: { $0.id == target.threadId }) else { return nil }
+        return row
+    }
+
+    func request(_ control: TaskControl, on row: TaskRow) {
+        guard !showingQuotas, !confirmingPairingReset, confirming == nil, consoleID == nil,
+              row.controls.contains(control) else { return }
+        let target = TaskActionTarget(row)
+        guard let current = currentRow(for: target, control: control) else { return }
+        // Dismiss only the quiet period the user saw, even if a later one is also dismissible.
+        guard control != .dismiss || row.lastEventAt == current.lastEventAt else { return }
+        if control == .terminate {
+            expanded = current.id
+            selected = current.id
+            terminationTarget = target
+        } else {
+            send(control, current)
+        }
+    }
+
+    func cancelTermination() {
+        terminationTarget = nil
+    }
+
+    func confirmTerminate(_ presented: TaskRow? = nil) {
+        guard let target = terminationTarget else { return }
+        cancelTermination()
+        guard !confirmingPairingReset, consoleID == nil, expanded == target.threadId,
+              let current = currentRow(for: target, control: .terminate) else { return }
+        if let presented, !presented.controls.contains(.terminate) || TaskActionTarget(presented) != target { return }
+        send(.terminate, current)
     }
 
     private func send(_ control: TaskControl, _ row: TaskRow) {
@@ -212,13 +331,17 @@ import TaskPulseCore
     }
 
     /// Drops state that points at rows which have gone.
-    func reconcile(_ columns: [[TaskRow]]) {
+    func reconcile(_ columns: [[TaskRow]], allTasks: [TaskRow]? = nil) {
         self.columns = columns
+        self.allTasks = allTasks ?? rows
+        if case .opened(let target) = notificationFocus, target.resolve(in: self.allTasks) == nil {
+            cancelNotificationFocus()
+        }
         let ids = Set(rows.map(\.id))
         if let selected, !ids.contains(selected) { self.selected = nil }
         if let expanded, !ids.contains(expanded) { self.expanded = nil }
-        if let confirming, rows.first(where: { $0.id == confirming })?.controls.contains(.terminate) != true {
-            self.confirming = nil
+        if let terminationTarget, currentRow(for: terminationTarget, control: .terminate) == nil {
+            cancelTermination()
         }
     }
 
@@ -249,9 +372,27 @@ import TaskPulseCore
     func handleKey(keyCode: Int, modifiers: NSEvent.ModifierFlags) -> Bool {
         let flags = modifiers.intersection([.command, .option, .control, .shift])
         let command = flags == .command
+        if showingQuotas {
+            if keyCode == kVK_Escape || (keyCode == kVK_ANSI_U && flags.isEmpty) {
+                showingQuotas = false
+                return true
+            }
+            return false
+        }
+        if confirmingPairingReset {
+            if keyCode == kVK_Escape { cancelPairingReset(); return true }
+            // Only an explicit activation of the confirmation button can reset.
+            // Leave native focus navigation and accessibility shortcuts alone.
+            return keyCode == kVK_Return || keyCode == kVK_ANSI_KeypadEnter ||
+                (command && [kVK_ANSI_O, kVK_ANSI_Period, kVK_Delete].contains(keyCode))
+        }
         if consoleID != nil, keyCode != kVK_Escape { return false }
 
         if expanded == nil && consoleID == nil {
+            if keyCode == kVK_ANSI_U && flags.isEmpty && !isEditingText() {
+                showingQuotas = true
+                return true
+            }
             if keyCode == kVK_ANSI_F && command {
                 onFocusFilter?()
                 return true
@@ -264,7 +405,7 @@ import TaskPulseCore
 
         if keyCode == kVK_Escape {
             if consoleID != nil { consoleID = nil; return true }
-            if confirming != nil { confirming = nil; return true }
+            if confirming != nil { cancelTermination(); return true }
             if expanded != nil { closeDetails(); return true }
             if isEditingText() || hasActiveFilter {
                 onClearFilter?()
@@ -273,6 +414,13 @@ import TaskPulseCore
             return false
         }
 
+        if confirming != nil {
+            if keyCode == kVK_Return || keyCode == kVK_ANSI_KeypadEnter {
+                if command { confirmTerminate() }
+                return true
+            }
+            if command && [kVK_ANSI_O, kVK_ANSI_Period, kVK_Delete].contains(keyCode) { return true }
+        }
         if isEditingText() { return false }
 
         let current = rows.first { $0.id == selected }
@@ -282,11 +430,6 @@ import TaskPulseCore
         case kVK_LeftArrow where flags.isEmpty: move(horizontal: -1); return true
         case kVK_UpArrow where flags.isEmpty: move(vertical: -1); return true
         case kVK_Return, kVK_ANSI_KeypadEnter:
-            if let id = confirming, let row = rows.first(where: { $0.id == id }) {
-                // Plain Return never ends a process; it takes ⌘↩.
-                if command { confirmTerminate(row) }
-                return true
-            }
             guard flags.isEmpty, let current else { return false }
             toggle(current.id)
             return true
@@ -336,7 +479,7 @@ import TaskPulseCore
         guard !populated.isEmpty else { return }
         if !keyboardSelection { keyboardSelection = true }
         pointerAtKey = pointer()
-        confirming = nil
+        cancelTermination()
         guard let selected, let col = populated.firstIndex(where: { $0.contains { $0.id == selected } }),
               let index = populated[col].firstIndex(where: { $0.id == selected }) else {
             self.selected = (vertical < 0 || horizontal < 0) ? populated.last?.last?.id : populated.first?.first?.id
@@ -350,11 +493,15 @@ import TaskPulseCore
 
 }
 
+extension TaskRow {
+    var stopsDaemonTurn: Bool { agent == .codex && hosting == .daemon }
+}
+
 extension TaskControl {
-    var title: String {
+    func title(for row: TaskRow) -> String {
         switch self {
         case .interrupt: return "中断本轮"
-        case .terminate: return "结束进程"
+        case .terminate: return row.stopsDaemonTurn ? "结束本轮" : "结束进程"
         case .reveal: return "打开所在窗口"
         case .dismiss: return "从面板移除"
         }
@@ -383,10 +530,14 @@ extension TaskControl {
         case .dismiss: return "⌘⌫"
         }
     }
-    var explanation: String {
+    func explanation(for row: TaskRow) -> String {
         switch self {
         case .interrupt: return "停止当前这一轮，对话保留"
-        case .terminate: return "结束托管这项任务的进程，需再次确认"
+        case .terminate:
+            if row.stopsDaemonTurn {
+                return "结束本轮并清理这条对话的后台命令，需再次确认"
+            }
+            return "结束托管这项任务的进程，需再次确认"
         case .reveal: return "把这项任务所在的窗口带到前面"
         case .dismiss: return "仅隐藏这条监控项，有新记录时自动恢复显示"
         }

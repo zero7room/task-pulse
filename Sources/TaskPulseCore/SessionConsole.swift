@@ -68,7 +68,8 @@ package struct SessionConsoleTail {
     package private(set) var bytesRead: UInt64 = 0
     package init() {}
 
-    package mutating func update(_ url: URL, agent: AgentKind) throws {
+    package mutating func update(_ url: URL, agent: AgentKind,
+                                 read: (FileHandle, Int) throws -> Data? = { try $0.read(upToCount: $1) }) throws {
         guard url.isFileURL, url.pathExtension == "jsonl" else { throw POSIXError(.EINVAL) }
         let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
@@ -76,24 +77,33 @@ package struct SessionConsoleTail {
         defer { try? file.close() }
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw POSIXError(.EINVAL) }
-        let current = try FileStamp(file)
-        let end = UInt64(info.st_size)
-        let rewritten = current.modifiedAt != stamp?.modifiedAt && (agent == .agy || end == offset)
-        if current != stamp || end < offset || rewritten {
-            offset = 0; pending.removeAll(); lines.removeAll(); skipFragment = false; lastCodexOrigin = ""
+        let current = FileStamp(info)
+        let end = current.length
+        let reset = agent == .agy
+            ? !current.matchesVersion(stamp)
+            : current.needsReplay(after: stamp, consumed: offset)
+        guard reset || end > offset else { return }
+        let startOffset = reset ? 0 : offset
+        let clipped = end - startOffset > Self.window
+        let readFrom = clipped ? end - UInt64(Self.window) : startOffset
+        try file.seek(toOffset: readFrom)
+        let count = Int(end - readFrom)
+        let block = try read(file, count) ?? Data()
+        bytesRead += UInt64(block.count)
+        if agent == .agy {
+            // The write may have sent its last event already. Keep the previous view and request a retry.
+            guard block.count == count, try FileStamp(file).matchesVersion(current) else { throw POSIXError(.EAGAIN) }
+        }
+        if reset {
+            pending.removeAll(); lines.removeAll(); skipFragment = false; lastCodexOrigin = ""
         }
         stamp = current
-        guard end > offset else { return }
-        if end - offset > Self.window {
-            offset = end - UInt64(Self.window)
+        offset = readFrom + UInt64(block.count)
+        if clipped {
             pending.removeAll()
             skipFragment = true
             add(.notice, "已略过较早内容，显示最近记录")
         }
-        try file.seek(toOffset: offset)
-        guard let block = try file.read(upToCount: Int(end - offset)) else { return }
-        offset += UInt64(block.count)
-        bytesRead += UInt64(block.count)
         var start = block.startIndex
         while let lf = block[start...].firstIndex(of: 10) {
             if !skipFragment && pending.count + lf - start <= Self.window {

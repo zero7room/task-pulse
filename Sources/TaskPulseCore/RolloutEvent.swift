@@ -21,7 +21,8 @@ struct RolloutRecord: Decodable {
             let format = Date.ISO8601FormatStyle(includingFractionalSeconds: text.contains("."))
             timestamp = try? format.parse(text).timeIntervalSince1970
         } else {
-            timestamp = try? fields.decode(Double.self, forKey: .timestamp)
+            let value = try? fields.decode(Double.self, forKey: .timestamp)
+            timestamp = value.flatMap { SessionTime.seconds.contains($0) ? $0 : nil }
         }
     }
 }
@@ -49,7 +50,13 @@ enum RolloutEvent: Decodable {
         switch (kind, type) {
         case ("event_msg", "task_started"):
             guard let turn = try fields.decodeIfPresent(String.self, forKey: .turn_id) else { self = .ignored; return }
-            self = .start(turn, try fields.decode(Double.self, forKey: .started_at))
+            // The cold-start scan also decodes this event directly. An unusable start
+            // must not hide the last good turn when replaying from the end of the file.
+            let start = try fields.decode(Double.self, forKey: .started_at)
+            guard SessionTime.seconds.contains(start) else {
+                throw DecodingError.dataCorruptedError(forKey: .started_at, in: fields, debugDescription: "Invalid turn start")
+            }
+            self = .start(turn, start)
         case ("event_msg", "task_complete"), ("event_msg", "turn_aborted"):
             guard let turn = try fields.decodeIfPresent(String.self, forKey: .turn_id) else { self = .ignored; return }
             self = .end(turn)

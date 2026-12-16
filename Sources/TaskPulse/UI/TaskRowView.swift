@@ -10,17 +10,25 @@ struct ActivityLine {
     let detail: String?
     let monospaced: Bool
 
-    /// `text` is `PanelRow.activity`: Core has already moved the quiet note into its own field.
-    init(_ text: String, waiting: Bool) {
+    init(_ item: PanelRow) {
+        let text = item.quiet == nil ? item.statusActivity : item.activity
         let parts = text.split(separator: "：", maxSplits: 1).map(String.init)
         let head = parts.first ?? text
-        let tail = parts.count > 1 ? parts[1] : nil
+        let tail = parts.count > 1 && parts[1].contains(where: { !$0.isWhitespace }) ? parts[1] : nil
         switch head {
-        case _ where waiting:
+        case _ where item.task.waiting:
             symbol = "hand.raised.fill"
-            verb = tail == nil ? "等你回应" : "请求运行"
-            detail = tail.map { $0.hasPrefix("运行 ") ? String($0.dropFirst(3)) : $0 }
-            monospaced = tail != nil
+            let prefix = "等你确认：运行 "
+            if item.task.agent == .codex, text.hasPrefix(prefix),
+               text.dropFirst(prefix.count).contains(where: { !$0.isWhitespace }) {
+                verb = "请求运行"
+                detail = String(text.dropFirst(prefix.count))
+                monospaced = true
+            } else {
+                verb = text
+                detail = nil
+                monospaced = false
+            }
         case "正在运行测试":
             symbol = "checkmark.seal"; verb = "运行测试"; detail = tail; monospaced = true
         case "正在执行":
@@ -33,7 +41,9 @@ struct ActivityLine {
             symbol = "person.2"; verb = String(head.dropFirst(2)); detail = nil; monospaced = false
         case "正在等待工具输出", "正在读取命令输出":
             symbol = "hourglass"; verb = String(head.dropFirst(2)); detail = nil; monospaced = false
-        case "进行中", "正在使用工具", "正在发送提问":
+        case "正在使用工具":
+            symbol = "sparkles"; verb = "使用工具"; detail = tail; monospaced = tail != nil
+        case "进行中", "正在发送提问":
             symbol = "sparkles"; verb = head == "进行中" ? "进行中" : String(head.dropFirst(2)); detail = nil; monospaced = false
         default:
             symbol = "text.bubble"; verb = text; detail = nil; monospaced = false
@@ -100,7 +110,7 @@ struct TaskRowView: View {
     private var isPending: Bool { taskActions?.pending.contains(row.threadId) == true }
     /// Width of the title line's trailing slot: the chevron, or the action menu in a narrow column.
     private var slotWidth: CGFloat { compactControls && !quick.isEmpty ? QuickMenu.size : 10 }
-    private var activity: ActivityLine { ActivityLine(item.activity, waiting: row.waiting) }
+    private var activity: ActivityLine { ActivityLine(item) }
     private var orphan: Bool { item.forgottenHint != nil }
     private var directory: String { item.directory }
 
@@ -123,10 +133,10 @@ struct TaskRowView: View {
             Label("查看详情", systemImage: "info.circle")
         }
         Button {
+            guard ui.confirming == nil, !ui.confirmingPairingReset else { return }
             ui.expanded = row.id
             ui.selected = row.id
-            ui.confirming = nil
-            ui.consoleID = row.id
+            ui.openConsole()
         } label: {
             Label("打开只读终端", systemImage: "terminal")
         }
@@ -148,7 +158,7 @@ struct TaskRowView: View {
                 Button(role: control == .terminate ? .destructive : nil) {
                     ui.request(control, on: row)
                 } label: {
-                    Label(control == .terminate ? control.title + "…" : control.title, systemImage: control.symbol)
+                    Label(control.title(for: row) + (control == .terminate ? "…" : ""), systemImage: control.symbol)
                 }
                 .disabled(isPending || sent == control)
             }
@@ -199,7 +209,9 @@ struct TaskRowView: View {
                 if item.contextUsage != nil || row.isSubagent || row.agent == .agy {
                     ContextMeter(usage: item.contextUsage).padding(.top, 7)
                 }
-                if let hint = item.waitingHint {
+                if let question = row.pendingQuestion {
+                    questionPreviewChip(question)
+                } else if let hint = item.waitingHint {
                     waitingNote(text: hint)
                 }
                 if let hint = item.forgottenHint {
@@ -219,12 +231,35 @@ struct TaskRowView: View {
         .accessibilityAction { ui.toggle(row.id) }
         .accessibilityActions {
             ForEach(row.controls, id: \.self) { control in
-                Button(control.title) { ui.request(control, on: row) }
+                Button(control.title(for: row)) { ui.request(control, on: row) }
             }
         }
     }
 
-    private func activityRow(_ line: ActivityLine) -> some View {
+    @ViewBuilder private func activityRow(_ line: ActivityLine) -> some View {
+        if let quiet = item.summaryQuiet {
+            ViewThatFits(in: .horizontal) {
+                activityContent(line, quiet: quiet)
+                VStack(alignment: .leading, spacing: 4) {
+                    activityContent(line)
+                    quietNote(quiet).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        } else {
+            activityContent(line)
+        }
+    }
+
+    private func quietNote(_ quiet: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
+            Image(systemName: "clock")
+            Text(verbatim: quiet)
+        }
+        .font(.system(size: 10.5))
+        .foregroundStyle(Theme.tertiary)
+    }
+
+    private func activityContent(_ line: ActivityLine, quiet: String? = nil) -> some View {
         HStack(spacing: 6) {
             Image(systemName: line.symbol)
                 .font(.system(size: 10, weight: .semibold))
@@ -246,29 +281,47 @@ struct TaskRowView: View {
                     .overlay(RoundedRectangle(cornerRadius: 5.5, style: .continuous)
                         .strokeBorder(row.waiting ? Theme.amber.opacity(0.22) : Theme.hairline))
             }
-            Spacer(minLength: 0)
-            if let quiet = item.quiet {
-                HStack(spacing: 3) {
-                    Image(systemName: "clock")
-                    Text(verbatim: quiet)
-                }
-                .font(.system(size: 10.5))
-                .foregroundStyle(Theme.tertiary)
-                .lineLimit(1)
-                .fixedSize()
+            if quiet != nil || showsInline {
+                Spacer(minLength: 0)
             }
-            // Inline, after everything else on the line: the verb and command truncate to make
-            // room, nothing is covered, and the reserved height keeps the column still.
-            if showsInline {
+            if let quiet { quietNote(quiet).fixedSize() }
+            // Reserve the controls when measuring a single line so hovering or
+            // moving the keyboard selection cannot change the wrapping decision.
+            if showsInline || (quiet != nil && !compactControls && !quick.isEmpty) {
                 QuickControls(row: row, controls: quick, sent: sent, pending: isPending, ui: ui)
-                    .transition(.opacity)
+                    .opacity(showsInline ? 1 : 0)
+                    .allowsHitTesting(showsInline)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .frame(minHeight: !compactControls && !quick.isEmpty ? QuickControls.height : nil)
     }
 
     private var showsMenu: Bool { compactControls && selected && !quick.isEmpty }
     private var showsInline: Bool { !compactControls && selected && !quick.isEmpty }
+
+    private func questionPreviewChip(_ question: PendingQuestion) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: question.kind == .approval ? "hand.raised.fill" : "questionmark.bubble.fill")
+                .font(.system(size: 9.5, weight: .bold))
+            Text(verbatim: question.summaryText)
+                .font(.system(size: 11, weight: .medium))
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 4)
+            Text(verbatim: "去答复")
+                .font(.system(size: 10, weight: .semibold))
+                .padding(.horizontal, 5.5)
+                .padding(.vertical, 1.5)
+                .background(Capsule().fill(Theme.amber.opacity(0.20)))
+        }
+        .foregroundStyle(Theme.amber)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4.5)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.amberDeep.opacity(0.62)))
+        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Theme.amber.opacity(0.35), lineWidth: 1))
+        .padding(.top, 7)
+    }
 
     private func waitingNote(text: String) -> some View {
         HStack(spacing: 5) {
@@ -289,7 +342,7 @@ struct TaskRowView: View {
     private func note(symbol: String, tint: Color, text: String) -> some View {
         HStack(spacing: 6) {
             Image(systemName: symbol).font(.system(size: 9.5, weight: .semibold)).frame(width: 14, alignment: .leading)
-            Text(verbatim: text).lineLimit(1)
+            Text(verbatim: text).fixedSize(horizontal: false, vertical: true)
         }
         .font(.system(size: 11))
         .foregroundStyle(tint)
@@ -301,30 +354,29 @@ struct TaskRowView: View {
     @ViewBuilder private var background: some View {
         let shape = RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous)
         if row.waiting {
-            shape.fill(LinearGradient(colors: [Theme.amber.opacity(selected ? 0.18 : 0.13), Theme.amberDeep.opacity(0.045)],
+            shape.fill(LinearGradient(colors: [Theme.amberDeep.opacity(selected ? 0.72 : 0.48), Theme.surface],
                                       startPoint: .topLeading, endPoint: .bottomTrailing))
         } else if orphan {
-            shape.fill(LinearGradient(colors: [Theme.mist.opacity(selected ? 0.11 : 0.055), Theme.mist.opacity(0.018)],
+            shape.fill(LinearGradient(colors: [Theme.mistDeep.opacity(selected ? 0.65 : 0.40), Theme.surface],
                                       startPoint: .top, endPoint: .bottom))
         } else {
-            shape.fill(selected ? Theme.surfaceHover : Theme.surface)
+            shape.fill(selected ? (ui.keyboardSelection ? Theme.surfaceSelected : Theme.surfaceHover) : Theme.surface)
         }
     }
 
     @ViewBuilder private var outline: some View {
         let shape = RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous)
         if row.waiting {
-            shape.strokeBorder(LinearGradient(colors: [Theme.amber.opacity(selected ? 0.68 : 0.52), Theme.amberDeep.opacity(0.18)],
-                                              startPoint: .top, endPoint: .bottom), lineWidth: 1)
+            shape.strokeBorder(Theme.amber.opacity(selected ? 0.68 : 0.44), lineWidth: 1)
                 .allowsHitTesting(false)
         } else if orphan {
-            shape.strokeBorder(Theme.mist.opacity(selected ? 0.36 : 0.20), lineWidth: 1)
+            shape.strokeBorder(Theme.mist.opacity(selected ? 0.48 : 0.28), lineWidth: 1)
                 .allowsHitTesting(false)
         } else {
-            shape.strokeBorder(selected ? Theme.surfaceBorderHover : Theme.surfaceBorder, lineWidth: 1)
+            shape.strokeBorder(selected ? (ui.keyboardSelection ? Theme.selectionBorder : Theme.surfaceBorderHover) : Theme.surfaceBorder, lineWidth: 1)
                 .allowsHitTesting(false)
         }
-        // Arrow-key focus gets a crisp neutral ring; pointer hover keeps the quieter rim only.
+        // Arrow-key focus gets a crisp focus blue ring.
         if selected && ui.keyboardSelection {
             shape.strokeBorder(Theme.focusRing, lineWidth: 1.5).allowsHitTesting(false)
         }
@@ -332,13 +384,16 @@ struct TaskRowView: View {
 
     private var spokenSummary: String {
         let source = row.sourceLabel == row.roleLabel ? "" : row.sourceLabel
-        var parts = ["\(row.agent.displayName) \(row.roleLabel)", row.title, source, directory, row.activity].filter { !$0.isEmpty }
+        var parts = ["\(row.agent.displayName) \(row.roleLabel)", row.title, source, directory, item.statusActivity].filter { !$0.isEmpty }
+        if let hint = item.waitingHint {
+            if !row.activity.hasPrefix("等你确认") { parts.append("等你确认") }
+            parts.append(hint)
+        }
         if item.contextUsage != nil || row.isSubagent || row.agent == .agy {
             parts.append("上下文 \(ContextMeter.value(item.contextUsage))")
         }
         let seconds = row.elapsedSeconds
         parts.append(seconds < 60 ? "已用时 \(seconds) 秒" : "已用时 \(seconds / 60) 分 \(seconds % 60) 秒")
-        if row.waiting { parts.append("等你确认") }
         if orphan { parts.append("可能被遗忘：" + row.orphanReasons.joined(separator: "；")) }
         return parts.joined(separator: "，")
     }
@@ -352,427 +407,9 @@ struct TaskDetailView: View {
     let compact: Bool
     var position: (index: Int, total: Int)? = nil
     let ui: PanelInteraction
-    @Environment(TaskActions.self) private var taskActions: TaskActions?
-    @State private var copiedPath = false
-    @State private var copiedThread = false
-
-    private var row: TaskRow { item.task }
-    private var isPending: Bool { taskActions?.pending.contains(row.threadId) == true }
-    private var statusTint: Color { item.group.color }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            topBar
-            Hairline()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    titleHeader
-                    if compact {
-                        overview
-                        recent
-                    } else {
-                        HStack(alignment: .top, spacing: 18) {
-                            overview.frame(minWidth: 270, maxWidth: 380, alignment: .leading)
-                            recent.frame(maxWidth: .infinity, alignment: .topLeading)
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 16)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-        }
-        .onChange(of: row.id) {
-            copiedPath = false
-            copiedThread = false
-        }
-    }
-
-    private var topBar: some View {
-        let pos = position ?? ui.position(of: row.id)
-        return HStack(spacing: 10) {
-            BarButton(title: "任务列表", symbol: "chevron.left", key: "esc") { ui.closeDetails() }
-                .help("回到三列任务列表（esc）")
-            if let pos, pos.total > 1 {
-                Divider().frame(height: 14)
-                TaskStepper(index: pos.index, total: pos.total,
-                            previous: { ui.step(by: -1) },
-                            next: { ui.step(by: 1) })
-            }
-            Spacer(minLength: 8)
-            BarButton(title: "打开只读终端", symbol: "terminal", key: "T", tint: Theme.jade, prominent: true) {
-                ui.consoleID = row.id
-            }
-            .help("查看这项任务的输入、回复和工具输出，不会写回会话（T）")
-        }
-        .padding(.leading, 12).padding(.trailing, 16)
-        .frame(height: 44)
-    }
-
-    private var titleHeader: some View {
-        HStack(alignment: .top, spacing: 12) {
-            AgentTile(agent: row.agent, group: item.group, quiet: item.quiet != nil,
-                      lastEventAt: row.lastEventAt, compact: false)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: row.title)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(Theme.ink)
-                    .lineLimit(2)
-                    .textSelection(.enabled)
-                    .accessibilityAddTraits(.isHeader)
-                HStack(spacing: 8) {
-                    Text(verbatim: [row.agent.displayName, row.metaLine(directory: "")].filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.tertiary)
-                    statusPill
-                }
-            }
-            Spacer(minLength: 8)
-            HStack(spacing: 5) {
-                Image(systemName: "timer")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(row.waiting ? Theme.amber.opacity(0.85) : Theme.tertiary)
-                ElapsedText(startedAt: row.startedAt)
-                    .foregroundStyle(row.waiting ? Theme.amber : Theme.ink)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Capsule().fill(row.waiting ? Theme.amber.opacity(0.12) : Theme.surface))
-            .overlay(Capsule().strokeBorder(row.waiting ? Theme.amber.opacity(0.30) : Theme.surfaceBorder, lineWidth: 1))
-        }
-    }
-
-    private var statusPill: some View {
-        HStack(spacing: 4) {
-            Circle()
-                .fill(statusTint)
-                .frame(width: 5.5, height: 5.5)
-            Text(verbatim: item.group.name)
-                .font(.system(size: 10, weight: .semibold))
-        }
-        .foregroundStyle(statusTint)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 2)
-        .background(Capsule().fill(statusTint.opacity(0.13)))
-        .overlay(Capsule().strokeBorder(statusTint.opacity(0.25), lineWidth: 1))
-    }
-
-    private var overview: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            statusCard
-            metadataCard
-            if item.contextUsage != nil || !row.isSubagent || row.agent == .agy {
-                contextCard
-            }
-            if ui.confirming == row.id {
-                TerminateConfirm(row: row, sharedHost: sharedHost, ui: ui)
-                    .transition(.opacity)
-            } else if !row.controls.isEmpty {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { controls }
-                    VStack(alignment: .leading, spacing: 8) { controls }
-                }
-            }
-            if row.controls.contains(.dismiss) {
-                Text("移除只影响 TaskPulse 的列表，有新记录时自动恢复。要停止后台任务，请在所属 Claude 会话打开 /tasks。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.tertiary)
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private var statusCard: some View {
-        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
-        let fill: Color = row.waiting ? Theme.amber.opacity(0.10)
-            : (!row.orphanReasons.isEmpty ? Theme.mist.opacity(0.08) : Theme.surface)
-        let border: Color = row.waiting ? Theme.amber.opacity(0.32)
-            : (!row.orphanReasons.isEmpty ? Theme.mist.opacity(0.26) : Theme.surfaceBorder)
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: row.waiting ? "hand.raised.fill" : (!row.orphanReasons.isEmpty ? "moon.zzz.fill" : "waveform"))
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(statusTint)
-                    .padding(.top, 2)
-                Text(verbatim: row.activity)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(row.waiting ? Theme.amber : Theme.ink)
-                    .lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-            }
-            if let hint = item.waitingHint {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.uturn.backward").font(.system(size: 10, weight: .semibold))
-                    Text(verbatim: hint).font(.system(size: 11.5, weight: .medium))
-                }
-                .foregroundStyle(Theme.amber.opacity(0.92))
-                .padding(.horizontal, 8).padding(.vertical, 4.5)
-                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.amber.opacity(0.10)))
-            }
-            if !row.orphanReasons.isEmpty {
-                VStack(alignment: .leading, spacing: 5) {
-                    ForEach(row.orphanReasons, id: \.self) { reason in
-                        HStack(alignment: .top, spacing: 6) {
-                            Image(systemName: "moon.zzz.fill").font(.system(size: 10)).padding(.top, 2)
-                            Text(verbatim: reason).font(.system(size: 11.5)).fixedSize(horizontal: false, vertical: true)
-                        }
-                        .foregroundStyle(Theme.mist)
-                    }
-                }
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(shape.fill(fill))
-        .overlay(shape.strokeBorder(border, lineWidth: 1))
-    }
-
-    private var metadataCard: some View {
-        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
-        return VStack(alignment: .leading, spacing: 9) {
-            HStack(alignment: .top, spacing: 10) {
-                Text(verbatim: "目录")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.tertiary)
-                    .frame(width: 36, alignment: .leading)
-                Text(verbatim: abbreviated(row.cwd))
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(Theme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                Spacer(minLength: 4)
-                HStack(spacing: 4) {
-                    MicroIconButton(
-                        symbol: copiedPath ? "checkmark" : "doc.on.doc",
-                        tint: copiedPath ? Theme.jade : Theme.tertiary,
-                        help: copiedPath ? "已复制路径" : "复制完整目录路径"
-                    ) {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(row.cwd, forType: .string)
-                        copiedPath = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { copiedPath = false }
-                    }
-                    MicroIconButton(symbol: "folder", tint: Theme.tertiary, help: "在 Finder 中显示目录") {
-                        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: row.cwd)
-                    }
-                }
-            }
-            if row.observesActivity && row.lastEventAt > 0 {
-                Hairline()
-                Ticking(interval: PanelClock.beat) { now in
-                    fact("最近", PanelRow.recencyText(since: row.lastEventAt, now: now,
-                                                      observesActivity: row.observesActivity) ?? "")
-                }
-            }
-            if let pid = row.pid {
-                Hairline()
-                fact("进程", "PID \(pid)", mono: true)
-            }
-            if !row.threadId.isEmpty {
-                Hairline()
-                HStack(alignment: .center, spacing: 10) {
-                    Text(verbatim: "会话")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.tertiary)
-                        .frame(width: 36, alignment: .leading)
-                    Text(verbatim: PanelRow.shortSessionID(row.threadId))
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(Theme.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(row.threadId)
-                        .textSelection(.enabled)
-                    Spacer(minLength: 4)
-                    MicroIconButton(
-                        symbol: copiedThread ? "checkmark" : "doc.on.doc",
-                        tint: copiedThread ? Theme.jade : Theme.tertiary,
-                        help: copiedThread ? "已复制会话标识" : "复制完整会话标识"
-                    ) {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(row.threadId, forType: .string)
-                        copiedThread = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { copiedThread = false }
-                    }
-                }
-            }
-            if !row.approvalReadable && !row.isSubagent {
-                Hairline()
-                HStack(spacing: 6) {
-                    Image(systemName: "eye.slash").font(.system(size: 10))
-                    Text(verbatim: "此任务的命令审批状态无法读取").font(.system(size: 11))
-                }
-                .foregroundStyle(Theme.tertiary)
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(shape.fill(Theme.surface))
-        .overlay(shape.strokeBorder(Theme.surfaceBorder, lineWidth: 1))
-    }
-
-    private var contextCard: some View {
-        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
-        let usage = item.contextUsage
-        let percent = usage?.percent
-        let tint = ContextMeter.tint(for: usage)
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                HStack(spacing: 5) {
-                    Image(systemName: "gauge.medium")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Theme.tertiary)
-                    Text(verbatim: "上下文窗口")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(Theme.secondary)
-                }
-                Spacer(minLength: 4)
-                Text(verbatim: ContextMeter.value(usage))
-                    .font(.system(size: 13.5, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(usage == nil ? Theme.tertiary : tint)
-            }
-            if let percent {
-                GeometryReader { geo in
-                    let ratio = min(1, max(0, Double(percent) / 100))
-                    Capsule().fill(Theme.track)
-                        .overlay(alignment: .leading) {
-                            Capsule()
-                                .fill(LinearGradient(colors: [tint.opacity(0.72), tint], startPoint: .leading, endPoint: .trailing))
-                                .frame(width: max(ratio > 0 ? 4 : 0, geo.size.width * ratio))
-                        }
-                }
-                .frame(height: 5)
-            }
-            if let usage, let tokens = usage.usedTokens {
-                let count = usage.windowTokens.map { "\(tokens.formatted()) / \($0.formatted())" } ?? tokens.formatted()
-                let detail = usage.estimated == true ? "\(count) tokens（按公开上限估算）" : "\(count) tokens"
-                Text(verbatim: detail)
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(Theme.tertiary)
-                    .textSelection(.enabled)
-            } else {
-                Text(verbatim: "当前任务尚未上报上下文用量")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(Theme.tertiary)
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(shape.fill(Theme.surface))
-        .overlay(shape.strokeBorder(percent.map { $0 >= 85 } == true ? Theme.amber.opacity(0.28) : Theme.surfaceBorder, lineWidth: 1))
-    }
-
-    private var recent: some View {
-        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
-        return RecentSteps(steps: item.recentSteps, pageSize: compact ? 6 : 10, onOpenConsole: { ui.consoleID = row.id })
-            .id(row.turnId)
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-            .background(shape.fill(Theme.surface))
-            .overlay(shape.strokeBorder(Theme.surfaceBorder, lineWidth: 1))
-    }
-
-    private var controls: some View {
-        ForEach(row.controls, id: \.self) { control in
-            ControlButton(control: control,
-                          sent: ui.sent?.row == row.id && ui.sent?.control == control,
-                          pending: isPending,
-                          danger: control == .terminate) { ui.request(control, on: row) }
-        }
-    }
-
-    private func fact(_ label: String, _ value: String, mono: Bool = false) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(verbatim: label).foregroundStyle(Theme.tertiary)
-                .frame(width: 36, alignment: .leading)
-            Text(verbatim: value)
-                .font(.system(size: 11.5, design: mono ? .monospaced : .default))
-                .foregroundStyle(Theme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-        }
-        .font(.system(size: 11))
-        .accessibilityElement(children: .combine)
-    }
-
-    private func abbreviated(_ path: String) -> String {
-        let home = NSHomeDirectory()
-        return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
-    }
-}
-
-private struct TaskStepper: View {
-    let index: Int
-    let total: Int
-    let previous: () -> Void
-    let next: () -> Void
-
-    var body: some View {
-        HStack(spacing: 2) {
-            StepperButton(symbol: "chevron.up", help: "上一项任务（⇧Tab / ↑）", action: previous)
-            Text(verbatim: "\(index) / \(total)")
-                .font(.system(size: 11, weight: .medium, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(Theme.secondary)
-                .padding(.horizontal, 5)
-            StepperButton(symbol: "chevron.down", help: "下一项任务（Tab / ↓）", action: next)
-        }
-        .padding(.horizontal, 4)
-        .frame(height: 26)
-        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Theme.surfaceBorder, lineWidth: 1))
-    }
-}
-
-private struct StepperButton: View {
-    let symbol: String
-    let help: String
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 9.5, weight: .semibold))
-                .foregroundStyle(hovering ? Theme.ink : Theme.tertiary)
-                .frame(width: 20, height: 20)
-                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(hovering ? Theme.washStrong : .clear))
-                .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-        }
-        .buttonStyle(TactileButtonStyle())
-        .onHover { hovering = $0 }
-        .pointingHand()
-        .help(help)
-        .accessibilityLabel(Text(verbatim: help))
-    }
-}
-
-private struct MicroIconButton: View {
-    let symbol: String
-    let tint: Color
-    let help: String
-    var accessibilityLabel: String? = nil
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(hovering ? Theme.ink : tint)
-                .frame(width: 22, height: 22)
-                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(hovering ? Theme.washStrong : Theme.wash))
-                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
-                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        }
-        .buttonStyle(TactileButtonStyle())
-        .onHover { hovering = $0 }
-        .pointingHand()
-        .help(help)
-        .accessibilityLabel(Text(verbatim: accessibilityLabel ?? help))
+        ExecutionSessionView(item: item, sharedHost: sharedHost, compact: compact, position: position, ui: ui)
     }
 }
 
@@ -1115,7 +752,7 @@ private struct QuickControls: View {
                     .frame(width: 24, height: 18)
             } else {
                 ForEach(controls, id: \.self) { control in
-                    QuickButton(control: control, sent: sent == control) { ui.request(control, on: row) }
+                    QuickButton(row: row, control: control, sent: sent == control) { ui.request(control, on: row) }
                 }
             }
         }
@@ -1152,7 +789,7 @@ private struct QuickMenu: View {
                         Button(role: control == .terminate ? .destructive : nil) {
                             ui.request(control, on: row)
                         } label: {
-                            Label(control == .terminate ? control.title + "…" : control.title, systemImage: control.symbol)
+                            Label(control.title(for: row) + (control == .terminate ? "…" : ""), systemImage: control.symbol)
                         }
                         .disabled(sent == control)
                     }
@@ -1169,13 +806,14 @@ private struct QuickMenu: View {
                 .contentShape(Circle())
                 .onHover { hovering = $0 }
                 .pointingHand()
-                .help(controls.map { "\($0.title)（\($0.shortcut)）" }.joined(separator: "、"))
+                .help(controls.map { "\($0.title(for: row))（\($0.shortcut)）" }.joined(separator: "、"))
             }
         }
     }
 }
 
 private struct QuickButton: View {
+    let row: TaskRow
     let control: TaskControl
     let sent: Bool
     let action: () -> Void
@@ -1195,13 +833,14 @@ private struct QuickButton: View {
         .disabled(sent)
         .onHover { hovering = $0 }
         .pointingHand()
-        .help("\(control.title)（\(control.shortcut)）：\(control.explanation)")
-        .accessibilityLabel(Text(verbatim: control.title))
-        .accessibilityHint(Text(verbatim: control.explanation))
+        .help("\(control.title(for: row))（\(control.shortcut)）：\(control.explanation(for: row))")
+        .accessibilityLabel(Text(verbatim: control.title(for: row)))
+        .accessibilityHint(Text(verbatim: control.explanation(for: row)))
     }
 }
 
 private struct ControlButton: View {
+    let row: TaskRow
     let control: TaskControl
     let sent: Bool
     let pending: Bool
@@ -1219,7 +858,7 @@ private struct ControlButton: View {
                 } else {
                     Image(systemName: sent ? "checkmark" : control.symbol).font(.system(size: 10, weight: .semibold))
                 }
-                Text(verbatim: sent ? control.sentTitle : control.title).font(.system(size: 11.5, weight: .medium))
+                Text(verbatim: sent ? control.sentTitle : control.title(for: row)).font(.system(size: 11.5, weight: .medium))
                 if !sent && !pending { KeyCap(text: control.shortcut, tint: tint.opacity(0.58)) }
             }
             .foregroundStyle(sent ? Theme.jade : tint.opacity(danger ? (hovering ? 1 : 0.88) : (hovering ? 1 : 0.86)))
@@ -1236,14 +875,14 @@ private struct ControlButton: View {
         .disabled(disabled)
         .onHover { hovering = $0 }
         .pointingHand()
-        .help(control.explanation)
-        .accessibilityLabel(Text(verbatim: control.title))
-        .accessibilityHint(Text(verbatim: control.explanation))
+        .help(control.explanation(for: row))
+        .accessibilityLabel(Text(verbatim: control.title(for: row)))
+        .accessibilityHint(Text(verbatim: control.explanation(for: row)))
     }
 }
 
 /// Second step before ending a process: names the process and what is lost.
-private struct TerminateConfirm: View {
+struct TerminateConfirm: View {
     let row: TaskRow
     let sharedHost: Int
     let ui: PanelInteraction
@@ -1251,33 +890,42 @@ private struct TerminateConfirm: View {
     @State private var hoverConfirm = false
 
     private var question: String {
-        row.pid.map { "结束进程 PID \($0)？" } ?? "结束托管这项任务的进程？"
+        if row.stopsDaemonTurn { return "结束本轮？" }
+        return row.pid.map { "结束进程 PID \($0)？" } ?? "结束托管这项任务的进程？"
     }
 
     private var consequence: String {
-        let source = row.sourceLabel.isEmpty ? "" : "，\(row.sourceLabel)"
-        let who = row.pid.map { "\(row.agent.displayName) 进程（PID \($0)\(source)）" }
-            ?? "托管这项任务的 \(row.agent.displayName) 进程\(row.sourceLabel.isEmpty ? "" : "（\(row.sourceLabel)）")"
-        var text = "会立即结束\(who)。「\(row.title)」正在进行的这一轮随之中止，无法撤销。"
+        if row.stopsDaemonTurn { return "结束本轮并清理这条对话的后台命令。对话保留，其他对话不受影响。" }
+        var text = "当前任务将立即中止，无法撤销。"
         if sharedHost > 0 { text += "同一进程托管的另外 \(sharedHost) 项任务也会一起结束。" }
         return text
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11, weight: .semibold))
-                Text(verbatim: question).font(.system(size: 12.5, weight: .semibold))
+        let action = TaskControl.terminate.title(for: row)
+        let source = [row.agent.displayName, row.sourceLabel].filter { !$0.isEmpty }.joined(separator: " · ")
+        return HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11, weight: .semibold))
+                    Text(verbatim: question).font(.system(size: 12.5, weight: .semibold)).fixedSize()
+                    Text(verbatim: source).font(.system(size: 11)).foregroundStyle(Theme.secondary).lineLimit(1)
+                }
+                .foregroundStyle(Theme.coral)
+                Text(verbatim: row.title)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(row.title)
+                Text(verbatim: consequence)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.ink.opacity(0.84))
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .foregroundStyle(Theme.coral)
-            Text(verbatim: consequence)
-                .font(.system(size: 11.5))
-                .foregroundStyle(Theme.ink.opacity(0.84))
-                .lineSpacing(2.5)
-                .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 8) {
-                Spacer(minLength: 0)
-                Button { ui.confirming = nil } label: {
+                Button { ui.cancelTermination() } label: {
                     HStack(spacing: 5) {
                         Text(verbatim: "取消").font(.system(size: 11.5, weight: .medium))
                         KeyCap(text: "esc")
@@ -1291,10 +939,10 @@ private struct TerminateConfirm: View {
                 .buttonStyle(TactileButtonStyle())
                 .onHover { hoverCancel = $0 }
                 .pointingHand()
-                .accessibilityLabel(Text(verbatim: "取消，不结束进程"))
+                .accessibilityLabel(Text(verbatim: "取消，不\(action)"))
                 Button { ui.confirmTerminate(row) } label: {
                     HStack(spacing: 5) {
-                        Text(verbatim: "结束进程").font(.system(size: 11.5, weight: .semibold))
+                        Text(verbatim: action).font(.system(size: 11.5, weight: .semibold))
                         KeyCap(text: "⌘↩", tint: Color.black.opacity(0.65))
                     }
                     .foregroundStyle(Color.black.opacity(0.88))
@@ -1306,9 +954,9 @@ private struct TerminateConfirm: View {
                 .onHover { hoverConfirm = $0 }
                 .pointingHand()
                 .accessibilityLabel(Text(verbatim: question))
-                .accessibilityHint(Text(verbatim: consequence))
+                .accessibilityHint(Text(verbatim: "\(source)，\(row.title)。\(consequence)"))
             }
-            .padding(.top, 2)
+            .fixedSize()
         }
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Theme.coral.opacity(0.08)))

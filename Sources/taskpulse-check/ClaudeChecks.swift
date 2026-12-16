@@ -198,6 +198,87 @@ func checkClaude(_ dir: URL) throws {
           && encoded?.first?["pid"] as? Int == 4242 && json?["claudeReadable"] as? Bool == true)
 
     try checkClaudeBadInput(dir)
+    try checkClaudePresenceRecovery(dir)
+}
+
+/// A changed presence file must be verified again, even after a successful poll.
+private func checkClaudePresenceRecovery(_ dir: URL) throws {
+    let home = dir.appendingPathComponent("claude-presence")
+    let files = home.appendingPathComponent("sessions")
+    let primary = files.appendingPathComponent("71.json")
+    let children = home.appendingPathComponent("projects/-demo/a/subagents")
+    let fm = FileManager.default
+    try fm.createDirectory(at: files, withIntermediateDirectories: true)
+    try fm.createDirectory(at: children, withIntermediateDirectories: true)
+    try line(["requestShape": "background"]).write(to: children.appendingPathComponent("agent-x.meta.json"))
+    let busy = #"{"pid":71,"sessionId":"a","cwd":"/demo","status":"busy","startedAt":100000,"statusUpdatedAt":105000}"#
+    let sibling = busy.replacingOccurrences(of: "71", with: "72").replacingOccurrences(of: #""a""#, with: #""b""#)
+    try Data(sibling.utf8).write(to: files.appendingPathComponent("72.json"))
+
+    var cache = ClaudeSessions(home: home)
+    var summary = ClaudeSummary()
+    var tracker = NotificationTracker()
+    func poll(_ birth: Double? = 100) throws -> (TaskList, [NotificationKind]) {
+        let sessions = try cache.poll(now: 120, includingSubagents: true) { $0 == 71 ? birth : 100 }
+        let list = summary.collect(sessions, now: 120, unverifiedIDs: cache.unverifiedIDs)
+        let snapshot = Snapshot(tasks: list.tasks, interrupted: list.interrupted, sessionsReadable: true,
+                                daemon: "", collectMs: 0, unverifiedClaudeIDs: cache.unverifiedIDs)
+        let notes = tracker.update(snapshot, waitingEnabled: true, orphanEnabled: true,
+                                   completedEnabled: true, interruptedEnabled: true)
+        return (list, notes.map(\.kind))
+    }
+    func verified() throws -> Bool {
+        let (list, notes) = try poll()
+        return list.count == 2 && list.tasks.first(where: { $0.id == "a" }).map(TaskManagement.controls) == [.terminate]
+            && cache.subagentRows.count == 1 && cache.unverifiedIDs.isEmpty && notes.isEmpty
+    }
+    func suspended(_ birth: Double? = 100) throws -> Bool {
+        let (list, notes) = try poll(birth)
+        return list.tasks.map(\.id) == ["b"] && list.interrupted.isEmpty && cache.subagentRows.isEmpty
+            && cache.unverifiedIDs == ["a"] && cache.recordCount == 1 && notes.isEmpty
+    }
+
+    let good = Data(busy.utf8)
+    try good.write(to: primary)
+    check("Claude 热缓存有可操作的主会话和活动子项", try verified())
+    chmod(primary.path, 0)
+    let unreadable = try suspended()
+    chmod(primary.path, 0o600)
+    check("Claude 仅权限改变也会移除不可读会话和子项，恢复时不误发通知", try unreadable && verified())
+
+    let invalid = #"{"pid":71,"sessionId":"a","cwd":"/demo","startedAt":null,"procStart":false,"status":"idle"}"#
+    let failures = ["", "{", invalid, busy.replacingOccurrences(of: "71", with: "null")]
+    check("Claude 半写或复合损坏不沿用旧行，未核实期间不推断退出或进程复用", try failures.allSatisfy {
+        try Data($0.utf8).write(to: primary, options: .atomic)
+        let hidden = try suspended() && suspended(nil) && suspended(150)
+        try good.write(to: primary)
+        return try hidden && verified()
+    })
+
+    let alternate = files.appendingPathComponent("73.json")
+    try Data("{".utf8).write(to: primary)
+    try Data(busy.replacingOccurrences(of: "71", with: "73").utf8).write(to: alternate)
+    let replacement = try verified()
+    try Data("{".utf8).write(to: alternate)
+    check("Claude 同会话有可读记录时正常接管，全部损坏后保留通知基线", try replacement && suspended())
+    try fm.removeItem(at: alternate)
+    try good.write(to: primary)
+    let recovered = try verified()
+    try fm.removeItem(at: primary)
+    try fm.createSymbolicLink(at: primary, withDestinationURL: home.appendingPathComponent("absent"))
+    check("Claude 目录中仍有文件但目标不可读时保留通知基线", try recovered && suspended() && suspended())
+    try fm.removeItem(at: primary)
+    check("Claude 未核实文件实际删除只发一次完成通知",
+          try poll().1 == [.completed] && cache.unverifiedIDs.isEmpty && poll().1.isEmpty)
+
+    let date = Date(timeIntervalSince1970: 120)
+    try good.write(to: primary)
+    try fm.setAttributes([.modificationDate: date], ofItemAtPath: primary.path)
+    let started = try verified()
+    try Data(busy.replacingOccurrences(of: "busy", with: "idle").utf8).write(to: primary)
+    try fm.setAttributes([.modificationDate: date], ofItemAtPath: primary.path)
+    let (after, notes) = try poll()
+    check("Claude 等长原地改写并还原修改时间后识别空闲", started && after.tasks.map(\.id) == ["b"] && notes == [.completed])
 }
 
 // Bad transcript input: a torn last line, non-UTF-8 lines, an oversized line and unreadable files.

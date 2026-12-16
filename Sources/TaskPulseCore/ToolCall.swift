@@ -9,6 +9,8 @@ struct ToolCall {
     /// Kind and unclipped text of the step this call adds to the turn's step buffer.
     let stepKind: StepKind
     let stepText: String
+    /// Structured question parsed when this call asks the user for input.
+    let pendingQuestion: PendingQuestion?
 
     // Skip literals and comments when looking for nested tool invocations.
     private static let nestedCalls = try! NSRegularExpression(pattern:
@@ -79,6 +81,9 @@ struct ToolCall {
         let lowercase = fullCommand?.lowercased() ?? ""
         isTestCommand = Self.testKeywords.contains(where: lowercase.contains)
         waitsForInput = names.contains("request_user_input")
+            || names.contains("ask_project_owner")
+            || names.contains("ask_question")
+        pendingQuestion = PendingQuestion.parseCodexTool(id: id, name: shortName, input: input, askedAt: 0)
         if let fullCommand {
             stepKind = .command
             stepText = fullCommand

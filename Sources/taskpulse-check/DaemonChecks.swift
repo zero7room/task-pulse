@@ -98,6 +98,11 @@ private final class FakeDaemon: @unchecked Sendable {
             guard let id = message["id"], let method = message["method"] as? String else { continue }
             let result: [String: Any]
             switch method {
+            case "account/rateLimits/read":
+                result = ["rateLimitsByLimitId": [
+                    "codex": ["primary": ["usedPercent": 16, "windowDurationMins": 300, "resetsAt": 1900000000]],
+                    "other": ["limitName": "Other", "secondary": ["usedPercent": 81, "windowDurationMins": 10080]]
+                ], "rateLimits": ["primary": ["usedPercent": 16]]]
             case "thread/loaded/list":
                 result = ["data": [threadId]]
             case "thread/read":
@@ -165,6 +170,15 @@ func checkDaemon() throws {
     let id = interactive.meta.id
     let timeout = 0.3
     let missing = "/tmp/tpd-\(UUID().uuidString.prefix(8))-missing.sock"
+    do {
+        let fake = try FakeDaemon(.answer, threadId: id)
+        defer { fake.finish() }
+        let quota = DaemonClient(path: fake.path).quota()
+        check("独立查询 Codex 守护进程，多个额度桶不与兼容字段重复计入",
+              quota?.source == .daemon && quota?.windows.map(\.label) == ["5 小时", "Other · 7 天"] &&
+              quota?.windows.map(\.used) == [16, 81] && quota?.windows.first?.reset == 1900000000)
+        check("守护进程不可用时不返回虚构用量", DaemonClient(path: missing).quota() == nil)
+    }
 
     func timed<T>(_ body: () -> T) -> (T, Double) {
         let start = DispatchTime.now().uptimeNanoseconds

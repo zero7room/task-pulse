@@ -33,6 +33,5 @@ struct RootView: View {
         }
         .foregroundStyle(Midnight.ink)
         .tint(Midnight.mint)
-        .onChange(of: model.browser.macs) { _, _ in model.macsChanged() }
     }
 }

@@ -1,6 +1,6 @@
 import Foundation
 
-// Panel information hierarchy (docs/todo/005_panel_hierarchy/design.md).
+// Panel information hierarchy.
 // The UI renders these values as given; it does not group, sort or word anything itself.
 
 /// Where a task sits on the panel. Declaration order is the top-to-bottom order.
@@ -46,6 +46,10 @@ public struct PanelRow: Identifiable, Equatable {
     public let activity: String
     /// "N 分钟无新记录": only when not waiting and at least two minutes since the last record.
     public let quiet: String?
+    /// The list names the first reason only. Keep the clock if it isn't that reason.
+    package let summaryQuiet: String?
+    /// Details and VoiceOver show every reason and need the quiet duration only once.
+    package let statusActivity: String
     /// Where to go to answer a waiting task.
     public let waitingHint: String?
     /// First reason the task may be forgotten, plus how many more there are.
@@ -64,10 +68,31 @@ public struct PanelRow: Identifiable, Equatable {
         self.task = task
         group = PanelGroup(task)
         directory = URL(fileURLWithPath: task.cwd).lastPathComponent
-        activity = Self.strippingQuiet(task.activity)
-        let silent = now - task.lastEventAt
-        quiet = task.observesActivity && !task.waiting && silent >= Self.quietAfter ? "\(durationText(minutes: Int(silent / 60)))无新记录" : nil
-        waitingHint = task.waiting ? (task.hosting == .client ? "回到客户端回应后继续" : "回到终端窗口确认后继续") : nil
+        // Only Codex and Claude append quiet notes, never while waiting. Else a
+        // lookalike suffix belongs to the command or activity itself.
+        activity = task.waiting || task.agent == .agy ? task.activity : Self.strippingQuiet(task.activity)
+        if task.observesActivity, !task.waiting, let silent = SessionTime.elapsed(since: task.lastEventAt, now: now),
+           TimeInterval(silent) >= Self.quietAfter {
+            let duration = durationText(minutes: silent / 60)
+            let note = "\(duration)无新记录"
+            quiet = note
+            // Claude children get the reasons but no notification metadata.
+            let timed = task.agent == .claude && task.isSubagent ? "\(duration)没有新记录" : task.timedOrphanReason
+            summaryQuiet = timed != nil && task.orphanReasons.first == timed ? nil : note
+            statusActivity = task.orphanReasons.contains(where: { $0 == timed }) ? activity : "\(activity) · \(note)"
+        } else {
+            quiet = nil
+            summaryQuiet = nil
+            // With no separate quiet note a trailing time can be literal command text.
+            statusActivity = task.activity
+        }
+        if !task.waiting {
+            waitingHint = nil
+        } else if task.agent == .claude && (task.hosting == .exec || task.source == "Claude · 后台") {
+            waitingHint = "回应后继续"
+        } else {
+            waitingHint = task.hosting == .client ? "回到客户端回应后继续" : "回到终端窗口确认后继续"
+        }
         if let first = task.orphanReasons.first {
             let extra = task.orphanReasons.count - 1
             forgottenHint = extra > 0 ? "\(first)，另有 \(extra) 条" : first
@@ -80,8 +105,9 @@ public struct PanelRow: Identifiable, Equatable {
     /// Words how long ago `lastEventAt` was, formatted via `durationText(minutes:)`.
     public static func recencyText(since lastEventAt: TimeInterval, now: TimeInterval,
                                    observesActivity: Bool = true) -> String? {
-        guard observesActivity, lastEventAt > 0 else { return nil }
-        let minutes = Int(max(0, now - lastEventAt) / 60)
+        guard observesActivity, lastEventAt > 0,
+              let seconds = SessionTime.elapsed(since: lastEventAt, now: now) else { return nil }
+        let minutes = seconds / 60
         return minutes < 1 ? "刚刚有新记录" : "\(durationText(minutes: minutes))前有新记录"
     }
 

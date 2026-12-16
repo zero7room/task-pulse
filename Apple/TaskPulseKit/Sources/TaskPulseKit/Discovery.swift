@@ -23,6 +23,8 @@ public final class MacBrowser {
     public private(set) var macs: [DiscoveredMac] = []
     /// Set when browsing failed, e.g. the user denied local network access.
     public private(set) var problem: String?
+    /// Changes to the current browse, independent of SwiftUI coalescing view updates.
+    @ObservationIgnored public var onChange: (@MainActor () -> Void)?
     @ObservationIgnored private var browser: NWBrowser?
 
     public init() {}
@@ -32,26 +34,37 @@ public final class MacBrowser {
         let params = NWParameters()
         params.includePeerToPeer = false
         let browser = NWBrowser(for: .bonjourWithTXTRecord(type: PulseProtocol.serviceType, domain: nil), using: params)
-        browser.browseResultsChangedHandler = { [weak self] results, _ in
+        browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
             let found = results.compactMap(Self.mac(from:)).sorted { $0.name < $1.name }
-            Task { @MainActor in self?.macs = found }
+            Task { @MainActor [weak self, weak browser] in
+                guard let self, let browser, self.browser === browser else { return }
+                let changed = self.macs != found
+                self.macs = found
+                if changed { self.onChange?() }
+            }
         }
-        browser.stateUpdateHandler = { [weak self] state in
+        browser.stateUpdateHandler = { [weak self, weak browser] state in
             let message: String?
             switch state {
             case .failed(let error): message = "无法搜索局域网：\(error.localizedDescription)"
             case .waiting(let error): message = Self.describe(error)
             default: message = nil
             }
-            Task { @MainActor in self?.problem = message }
+            Task { @MainActor [weak self, weak browser] in
+                guard let self, let browser, self.browser === browser else { return }
+                self.problem = message
+            }
         }
-        browser.start(queue: .main)
         self.browser = browser
+        browser.start(queue: .main)
     }
 
     public func stop() {
-        browser?.cancel()
+        let previous = browser
         browser = nil
+        previous?.cancel()
+        macs = []
+        problem = nil
     }
 
     nonisolated static func mac(from result: NWBrowser.Result) -> DiscoveredMac? {

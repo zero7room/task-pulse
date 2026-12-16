@@ -5,6 +5,25 @@ import TaskPulseCore
 // Preview rendering for review (no live data, no screen capture).
 
 enum PanelPreview {
+    static func quotas(now: TimeInterval) -> QuotaMonitor {
+        QuotaMonitor(samples: [
+            ProviderQuota(id: "codex", source: .rollout, observedAt: now - 45, windows: [
+                QuotaWindow(period: "5 小时", used: 32, reset: now + 3900),
+                QuotaWindow(period: "7 天", used: 68, reset: now + 216000)
+            ]),
+            ProviderQuota(id: "claude", source: .statusLine, observedAt: now - 300, windows: [
+                QuotaWindow(period: "5 小时", used: 86, reset: now + 1680),
+                QuotaWindow(period: "7 天", used: 51, reset: now + 398000)
+            ]),
+            ProviderQuota(id: "antigravity", source: .agy, observedAt: now - 180, windows: [
+                QuotaWindow(group: "Gemini", period: "5 小时", used: 21, reset: now + 10800),
+                QuotaWindow(group: "Gemini", period: "7 天", used: 38, reset: now + 306000),
+                QuotaWindow(group: "Claude + GPT", period: "5 小时", used: 0),
+                QuotaWindow(group: "Claude + GPT", period: "7 天", used: 72, reset: now + 107000)
+            ])
+        ])
+    }
+
     /// Sample rows: Codex and Claude mixed, one waiting, one possibly forgotten, with controls.
     static func sampleRows(now: TimeInterval) -> (waiting: TaskRow, testing: TaskRow, image: TaskRow, forgotten: TaskRow, client: TaskRow) {
         func row(_ id: String, _ agent: AgentKind, _ title: String, _ hosting: Hosting, _ source: String, _ cwd: String,
@@ -122,7 +141,16 @@ enum PanelPreview {
             PanelViewport(visibleFrame: laptop, rowDepth: PanelViewport.rowDepth(for: snapshot))
         }
         let empty = snapshot([]), unreadable = snapshot([], readable: false)
+        let confirmation = PanelInteraction()
+        confirmation.reconcile([busy.tasks])
+        confirmation.request(.terminate, on: waiting)
+        let quotaUI = PanelInteraction()
+        quotaUI.showingQuotas = true
         let shots = [
+            Shot(name: "quotas", snapshot: board, ui: quotaUI,
+                 viewport: PanelViewport(size: CGSize(width: 1100, height: 590))),
+            Shot(name: "quotas-short", snapshot: empty, ui: quotaUI,
+                 viewport: PanelViewport(size: CGSize(width: 780, height: 420))),
             Shot(name: "board", snapshot: board, pulses: pulses),
             Shot(name: "board-collapsed", snapshot: board, pulses: pulses, ui: collapsed),
             Shot(name: "busy", snapshot: busy, pulses: pulses),
@@ -144,7 +172,7 @@ enum PanelPreview {
             Shot(name: "expanded-narrow", snapshot: busy, pulses: pulses, ui: PanelInteraction(selected: "d", expanded: "d"),
                  viewport: PanelViewport(visibleFrame: CGRect(x: 0, y: 0, width: 610, height: 570))),
             Shot(name: "confirm", snapshot: busy, pulses: pulses,
-                 ui: PanelInteraction(selected: "a", expanded: "a", confirming: "a")),
+                 ui: confirmation),
             Shot(name: "running", snapshot: snapshot([testing, client]), pulses: pulses, interrupted: [lost]),
             Shot(name: "empty", snapshot: empty, viewport: automatic(empty)),
             Shot(name: "unreadable", snapshot: unreadable, viewport: automatic(unreadable)),
@@ -155,7 +183,8 @@ enum PanelPreview {
         for shot in shots {
             let shape = RoundedRectangle(cornerRadius: Theme.windowRadius, style: .continuous)
             var panel = PanelView(snapshot: shot.snapshot, pulses: shot.pulses, live: false,
-                                  previewNow: now, interaction: shot.ui, viewport: shot.viewport)
+                                  previewNow: now, interaction: shot.ui, viewport: shot.viewport,
+                                  quotas: quotas(now: now))
             panel.previewInterrupted = shot.interrupted
             let view = panel
                 .background(LinearGradient(colors: [Theme.canvasTop, Theme.canvasBottom], startPoint: .top, endPoint: .bottom))

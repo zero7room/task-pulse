@@ -5,12 +5,13 @@ import TaskPulseCore
 func checkManagement() {
     func row(_ hosting: Hosting, agent: AgentKind = .codex, pid: Int32? = 500, waiting: Bool = false,
              lastEventAt: Double = 1000, startedAt: Double = 900, cwd: String = "/work/garden",
-             id: String = "t1", turn: String = "u1") -> TaskRow {
-        var row = TaskRow(threadId: id, turnId: turn, title: "温室检查", hosting: hosting, source: "", approvalReadable: true,
+             id: String = "t1", turn: String = "u1", title: String = "温室检查") -> TaskRow {
+        var row = TaskRow(threadId: id, turnId: turn, title: title, hosting: hosting, source: "", approvalReadable: true,
                           lastEventAt: lastEventAt, cwd: cwd, activity: "", waiting: waiting, startedAt: startedAt,
                           elapsedSeconds: 0)
         row.agent = agent
         row.pid = pid
+        row.hostStartedAt = pid == nil ? nil : 800
         return row
     }
     let healthy = HostFacts(startedAt: 800, parentPID: 400, hasTerminal: true)
@@ -109,6 +110,54 @@ func checkManagement() {
           && TaskManagement.controls(row(.terminal, agent: .claude, pid: nil)).isEmpty)
     check("共享宿主永不提供结束进程（客户端）", !TaskManagement.controls(row(.client)).contains(.terminate))
 
+    // A confirmation and a queued action both refer to the turn the user actually saw.
+    func actionable(_ input: TaskRow) -> TaskRow {
+        var row = input
+        row.controls = TaskManagement.controls(row)
+        return row
+    }
+    let selected = actionable(row(.exec))
+    let selection = TaskActionTarget(selected)
+    let updated = actionable(row(.exec, waiting: true, lastEventAt: 1200, title: "温室检查（有新进展）"))
+    check("仅标题、等待和活动变化仍指向原任务，本轮中断与结束正常可用",
+          TaskActionTarget(updated) == selection
+          && TaskActionTargets([updated]).current(.terminate, on: selected) == selection
+          && TaskActionTargets([updated]).current(.interrupt, on: selected) == selection)
+    var reused = selected
+    reused.hostStartedAt = 800.000001
+    let replacements = [row(.exec, pid: 600), reused, row(.exec, turn: "u2"), row(.exec, startedAt: 901),
+                        row(.terminal), row(.daemon), row(.exec, agent: .claude), row(.exec, id: "t2")]
+    check("刷新换进程、启动时刻、轮次、宿主、来源或会话后拒绝旧操作",
+          replacements.allSatisfy { replacement in
+              let targets = TaskActionTargets([actionable(replacement)])
+              return TaskActionTarget(replacement) != selection && targets.current(.terminate, on: selected) == nil
+                  && targets.current(.interrupt, on: selected) == nil
+          })
+    let sameID = actionable(row(.exec, agent: .claude))
+    check("会话消失或不同来源出现同 ID 时，旧操作不得落到任一行",
+          TaskActionTargets([]).current(.terminate, on: selected) == nil
+          && TaskActionTargets([selected, sameID]).current(.terminate, on: selected) == nil
+          && TaskActionTargets([sameID, selected]).current(.terminate, on: sameID) == nil)
+    var revoked = selected, child = selected, forged = row(.client)
+    revoked.controls = [.interrupt]
+    child.isSubagent = true
+    forged.controls = [.terminate]
+    check("执行前同时核对原行权限、最新行权限和真实宿主能力，子代理不能借用主行权限",
+          TaskActionTargets([revoked]).current(.terminate, on: selected) == nil
+          && TaskActionTargets([selected]).current(.terminate, on: revoked) == nil
+          && TaskActionTargets([revoked]).current(.interrupt, on: selected) == selection
+          && TaskActionTargets([child]).current(.terminate, on: child) == nil
+          && TaskActionTargets([forged]).current(.terminate, on: forged) == nil)
+    let noPID = actionable(row(.daemon, pid: nil))
+    check("守护进程无需 PID 即可操作指定轮次，换轮后拒绝旧请求",
+          TaskActionTargets([noPID]).current(.terminate, on: noPID) == TaskActionTarget(noPID)
+          && TaskActionTargets([noPID]).current(.interrupt, on: noPID) == TaskActionTarget(noPID)
+          && TaskActionTargets([actionable(row(.daemon, pid: nil, turn: "u2"))]).current(.terminate, on: noPID) == nil)
+    let reloaded = actionable(row(.exec, agent: .claude, startedAt: 901))
+    check("Claude 同轮转录重读时文件时间变化不重置确认，换轮后仍需重新确认",
+          TaskActionTargets([reloaded]).current(.terminate, on: sameID) == TaskActionTarget(sameID)
+          && TaskActionTargets([actionable(row(.exec, agent: .claude, turn: "u2"))]).current(.terminate, on: sameID) == nil)
+
     // Daemon client matching.
     let plain = TerminalClient(pid: 7, cwd: "/private/tmp/garden", arguments: ["修好温室"])
     check("终端按目录匹配，/private 前缀等价", plain.matches(threadId: "t1", cwd: "/tmp/garden")
@@ -130,6 +179,14 @@ func checkManagement() {
     }
     check("校验全部通过时允许发信号", refusal(exec, live()) == nil)
     check("PID 复用：启动时间不同则拒绝", refusal(exec, live(start: 800.000001)) == "进程号已被其他进程复用")
+    var noBirth = selected
+    noBirth.hostStartedAt = nil
+    check("采集与实时进程均已更新时，原行启动时间不符或缺失仍拒绝发信号",
+          refusal(exec, live(start: 800.000001), recorded: (500, 800.000001)) == "进程号已被其他进程复用"
+          && refusal(noBirth, live()) != nil && TaskActionTargets([noBirth]).current(.terminate, on: noBirth) == nil
+          && refusal(sameID, live(start: 801, path: "/opt/claude", lock: false), recorded: (500, 801)) != nil)
+    check("即使实时可执行文件看似独占，采集时属于共享 Codex 宿主就拒绝进程信号",
+          refusal(row(.client), live()) != nil && refusal(row(.daemon), live()) != nil)
     check("PID 变了或没有采集记录则拒绝", refusal(exec, live(), recorded: (501, 800)) == "任务信息已过期，请等面板刷新后再试"
           && refusal(exec, live(), recorded: nil) == "任务信息已过期，请等面板刷新后再试")
     check("进程已退出则拒绝", refusal(exec, nil) == "进程已经退出")

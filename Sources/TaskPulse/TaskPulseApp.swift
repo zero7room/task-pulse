@@ -11,6 +11,7 @@ import TaskPulseCore
     var panelVisible = false
     var viewport = PanelViewport()
     @ObservationIgnored let panelInteraction = PanelInteraction()
+    @ObservationIgnored let quotas = QuotaMonitor()
     /// Times of new rollout records seen in the last 90 seconds (any task). Drives the header pulse.
     private(set) var pulses: [TimeInterval] = []
     @ObservationIgnored private var lastEvents: [String: TimeInterval] = [:]
@@ -66,7 +67,8 @@ private struct LivePanel: View {
         if PanelWork.plan(panelVisible: monitor.panelVisible).buildPanelModel {
             let demo = PanelPreview.liveDemo
             PanelView(snapshot: demo?.snapshot ?? monitor.snapshot, pulses: demo?.pulses ?? monitor.pulses,
-                      interaction: monitor.panelInteraction, viewport: monitor.viewport)
+                      interaction: monitor.panelInteraction, viewport: monitor.viewport,
+                      quotas: demo == nil ? monitor.quotas : PanelPreview.quotas(now: Date().timeIntervalSince1970))
         } else {
             Color.clear.frame(width: monitor.viewport.width, height: 1)
         }
@@ -120,6 +122,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lan?.update(monitor.snapshot?.mainSessions)
         monitor.onSnapshotChange = { [weak self] in
             guard let self else { return }
+            if monitor.panelVisible, let snapshot = PanelPreview.liveDemo?.snapshot ?? monitor.snapshot {
+                monitor.panelInteraction.resolvePendingNotification(in: snapshot.tasks)
+            }
             // 005: a hidden panel skips its display model; LAN and notifications always run.
             PanelWork.perform(PanelWork.plan(panelVisible: monitor.panelVisible)) { item in
                 switch item {
@@ -145,7 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             UserDefaults.standard.removeObject(forKey: panelSizeKey)
             positionPanel(on: panelScreen)
         }
-        notifier.onOpenTask = { [weak self] threadId in self?.openTask(threadId) }
+        notifier.onOpenTask = { [weak self] target in self?.openTask(target) }
 
         registerHotKey()
         // An inactive app has distributed notifications suspended by default; ask for immediate delivery.
@@ -159,12 +164,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !UserDefaults.standard.bool(forKey: "introducedPanel") {
             UserDefaults.standard.set(true, forKey: "introducedPanel")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.show() }
-        }
-        if ProcessInfo.processInfo.environment["TASKPULSE_DEBUG"] != nil {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-                guard let self else { return }
-                FileHandle.standardError.write(Data("status item frame=\(String(describing: item.button?.window?.frame)) visible=\(itemVisible) panel=\(panel.frame)\n".utf8))
-            }
         }
     }
 
@@ -256,25 +255,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func hideFromElsewhere() { hide() }
 
     /// 013: opens the panel and jumps directly to the task from a clicked system notification.
-    private func openTask(_ threadId: String) {
-        if !panel.isVisible {
-            show()
-        } else {
+    private func openTask(_ target: NotificationTarget?) {
+        if panel.isVisible {
             panel.makeKeyAndOrderFront(nil)
+        } else {
+            show()
         }
-        let tasks = (PanelPreview.liveDemo?.snapshot ?? monitor.snapshot)?.tasks ?? []
-        if tasks.contains(where: { $0.threadId == threadId }) {
-            monitor.panelInteraction.confirming = nil
-            monitor.panelInteraction.consoleID = nil
-            monitor.panelInteraction.selected = threadId
-            monitor.panelInteraction.expanded = threadId
-        } else if monitor.panelInteraction.expanded != nil && monitor.panelInteraction.expanded != threadId {
-            monitor.panelInteraction.closeDetails()
-        }
+        let snapshot = PanelPreview.liveDemo?.snapshot ?? monitor.snapshot
+        monitor.panelInteraction.openNotification(target, tasks: snapshot?.tasks)
     }
 
     func show() {
-        guard !panel.isVisible else { return }
+        guard !monitor.panelVisible else { return }
         positionPanel(on: panelScreen)
         monitor.panelVisible = true
         DispatchQueue.main.async { [weak self] in self?.present() }
@@ -297,7 +289,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func present() {
-        guard monitor.panelVisible else { return }
+        guard monitor.panelVisible, !panel.isVisible else { return }
         panel.alphaValue = 0
         // Never activate TaskPulse: the panel is non-activating, so it takes key focus for Esc
         // and arrow keys while the user's current app stays frontmost.
@@ -315,11 +307,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func hide() {
+        guard monitor.panelVisible else { return }
+        // A click may have scheduled present() without ordering the panel on screen yet.
+        monitor.panelVisible = false
+        monitor.panelInteraction.cancelNotificationFocus()
         guard panel.isVisible else { return }
         panel.orderOut(nil)
         hiddenAt = Date()
         item.button?.highlight(false)
-        monitor.panelVisible = false
         if let outsideClick { NSEvent.removeMonitor(outsideClick) }
         outsideClick = nil
     }
@@ -371,13 +366,12 @@ final class GlassPanel: NSPanel {
         glass.layer?.masksToBounds = true
         // No layer border: the SwiftUI content draws a specular rim along the same curve.
 
-        // Obsidian tint (canvasTop → canvasBottom) keeps text contrast steady over bright
-        // wallpapers while the blur behind it still lets a little of the desktop through.
+        // Thruster Dark backdrop (#171c23 -> #12161c) keeps layered slate surfaces crisp over any desktop.
         let tint = NSView(frame: bounds)
         tint.wantsLayer = true
         let wash = CAGradientLayer()
-        wash.colors = [NSColor(srgbRed: 0.062, green: 0.066, blue: 0.078, alpha: 0.76).cgColor,
-                       NSColor(srgbRed: 0.027, green: 0.029, blue: 0.035, alpha: 0.86).cgColor]
+        wash.colors = [NSColor(srgbRed: 0.090, green: 0.110, blue: 0.137, alpha: 0.92).cgColor,
+                       NSColor(srgbRed: 0.071, green: 0.086, blue: 0.110, alpha: 0.96).cgColor]
         wash.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
         wash.frame = tint.bounds
         tint.layer?.addSublayer(wash)
@@ -394,19 +388,6 @@ final class GlassPanel: NSPanel {
             glass.addSubview(grip)
         }
         contentView = glass
-        // TASKPULSE_UI_SHOT=<file prefix>: writes the panel's own drawing (without the desktop
-        // blur behind it) to <prefix>-<n>.png every 4 seconds while open. For checking the live
-        // panel where screen recording is not permitted.
-        if let prefix = ProcessInfo.processInfo.environment["TASKPULSE_UI_SHOT"] {
-            var count = 0
-            Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
-                guard let self, isVisible, let view = contentView,
-                      let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
-                view.cacheDisplay(in: view.bounds, to: bitmap)
-                count += 1
-                try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(prefix)-\(count).png"))
-            }
-        }
     }
 
     override var canBecomeKey: Bool { true }

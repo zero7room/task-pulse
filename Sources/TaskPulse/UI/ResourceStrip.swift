@@ -95,13 +95,17 @@ struct ResourceStrip: View {
         guard let used, let total else { return nil }
         return String(format: "%.1f / %.0f GiB", Double(used) / 1_073_741_824, Double(total) / 1_073_741_824)
     }
-    private func storage(_ bytes: Double) -> String {
-        bytes >= 1e12 ? String(format: "%.1f TB", bytes / 1e12) : String(format: "%.1f GB", bytes / 1e9)
+    func storage(_ bytes: Double) -> String {
+        if bytes > 0 && bytes < 1e9 {
+            return bytes < 1e6 ? "<1 MB" : "\(Int(bytes / 1e6)) MB"
+        }
+        return bytes >= 1e12 ? String(format: "%.1f TB", bytes / 1e12) : String(format: "%.1f GB", bytes / 1e9)
     }
-    private func diskActivity(_ value: SystemResources) -> String {
+    func diskActivity(_ value: SystemResources) -> String {
         guard let read = value.readRate, let write = value.writeRate else { return samples >= 2 ? "读写速率暂不可用" : "正在采样读写速率" }
         func rate(_ bytes: Double) -> String {
-            bytes >= 1e6 ? String(format: "%.1f MB/s", bytes / 1e6) : String(format: "%.0f KB/s", bytes / 1e3)
+            if bytes > 0 && bytes < 1e3 { return "<1 KB/s" }
+            return bytes >= 1e6 ? String(format: "%.1f MB/s", bytes / 1e6) : String(format: "%.0f KB/s", bytes / 1e3)
         }
         return "读 \(rate(read)) · 写 \(rate(write))"
     }

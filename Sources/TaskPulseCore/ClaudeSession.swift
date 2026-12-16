@@ -1,6 +1,6 @@
 import Foundation
 
-// Claude Code sessions (requirement 003). Evidence and rules: docs/todo/003_claude_monitor/design.md.
+// Claude Code session presence records and transcript parsing.
 
 /// One `~/.claude/sessions/<pid>.json` presence record, written by every running Claude Code process
 /// (interactive and `-p`). Deleted on normal exit, so a stale file means the process was killed.
@@ -54,29 +54,48 @@ public struct ClaudeSessionRecord: Decodable, Equatable {
     /// Claude's own claim that work is in progress for this session.
     var claimsRunning: Bool { status == "busy" || status == "waiting" }
 
+    /// Keep decoded presence records even when their clocks are damaged. A decode
+    /// failure would make the file cache reuse the previous (possibly busy) state.
+    fileprivate var sessionStart: TimeInterval? {
+        if SessionTime.milliseconds.contains(startedAt) { return startedAt / 1000 }
+        return procStart.flatMap(Self.parseProcStart)
+    }
+
     /// True when `birth` (seconds since 1970, from the kernel) is the process this record was written by.
     /// Claude stores the start time at one-second resolution; a reused PID has a later birth time.
     public func isSameProcess(birth: TimeInterval) -> Bool {
-        if let procStart, let recorded = Self.parseProcStart(procStart) {
+        if let procStart {
+            guard let recorded = Self.parseProcStart(procStart) else { return false }
             return abs(birth.rounded(.down) - recorded) < 1.5
         }
         // Without procStart the process must at least predate the record.
-        return birth <= startedAt / 1000 + 2
+        return SessionTime.milliseconds.contains(startedAt) && birth <= startedAt / 1000 + 2
     }
 
     /// Parses `ps -o lstart` output in UTC: "Sun Nov 22 00:39:16 2026" (day may be space padded).
     public static func parseProcStart(_ text: String) -> TimeInterval? {
         let parts = text.split(whereSeparator: \.isWhitespace)
         guard parts.count == 5 else { return nil }
+        let weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
         let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-        let clock = parts[3].split(separator: ":").compactMap { Int($0) }
-        guard let month = months.firstIndex(of: String(parts[1])), let day = Int(parts[2]),
-              let year = Int(parts[4]), clock.count == 3 else { return nil }
+        func number(_ part: Substring, width: ClosedRange<Int>) -> Int? {
+            guard width.contains(part.utf8.count), part.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+            return Int(part)
+        }
+        let clock = parts[3].split(separator: ":", omittingEmptySubsequences: false)
+        guard let weekday = weekdays.firstIndex(of: String(parts[0])),
+              let month = months.firstIndex(of: String(parts[1])),
+              let day = number(parts[2], width: 1...2), let year = number(parts[4], width: 4...4),
+              clock.count == 3, let hour = number(clock[0], width: 2...2),
+              let minute = number(clock[1], width: 2...2), let second = number(clock[2], width: 2...2) else { return nil }
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC")!
-        let date = calendar.date(from: DateComponents(year: year, month: month + 1, day: day,
-                                                      hour: clock[0], minute: clock[1], second: clock[2]))
-        return date?.timeIntervalSince1970
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let components = DateComponents(year: year, month: month + 1, day: day, hour: hour, minute: minute,
+                                        second: second, weekday: weekday + 1)
+        // Calendar.date alone rolls invalid fields (e.g. 22:12:80) into another process's start.
+        guard components.isValidDate(in: calendar), let date = calendar.date(from: components),
+              SessionTime.seconds.contains(date.timeIntervalSince1970) else { return nil }
+        return date.timeIntervalSince1970
     }
 
     var surface: (hosting: Hosting, source: String) {
@@ -114,6 +133,10 @@ public struct ClaudeTurn: Equatable {
     public fileprivate(set) var promptTitle: String?
     var commentary: String?
     var tools: [ClaudeTool] = []
+    /// Open AskUserQuestion calls keyed by tool_use id, ordered by arrival.
+    var openQuestionIDs: [String] = []
+    var openQuestions: [String: PendingQuestion] = [:]
+    public var activeQuestion: PendingQuestion? { openQuestionIDs.last.flatMap { openQuestions[$0] } }
     /// Recent steps of this turn only, in memory. A new turn id starts empty; the buffer is dropped when the turn ends.
     fileprivate var stepBuffer = StepBuffer()
     public var steps: [Step] { stepBuffer.items }
@@ -132,10 +155,14 @@ extension StepBuffer: Equatable {
 
 struct ClaudeTool: Equatable {
     let id: String
+    let name: String
+    let command: String?
     let activity: String
 
     init(id: String, name: String, input: ClaudeLine.Input?) {
         self.id = id
+        self.name = name
+        self.command = input?.command?.singleLineActivity.nonempty
         func file(_ path: String?) -> String { path.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "" }
         func with(_ label: String, _ detail: String?) -> String {
             guard let detail = detail?.singleLineActivity.nonempty else { return label }
@@ -188,9 +215,24 @@ struct ClaudeTool: Equatable {
 struct ClaudeLine: Decodable {
     struct Position: Decodable, Equatable { let promptIndex: Int?; let turnIndex: Int? }
     struct Origin: Decodable { let kind: String? }
+    struct RawQuestionOption: Decodable {
+        let id: String?
+        let label: String?
+        let description: String?
+    }
+    struct RawQuestionItem: Decodable {
+        let id: String?
+        let header: String?
+        let question: String?
+        let multiSelect: Bool?
+        let options: [RawQuestionOption]?
+    }
     struct Input: Decodable {
-        let command, file_path, notebook_path, description, skill: String?
-        private enum Key: String, CodingKey { case command, file_path, notebook_path, description, skill }
+        let command, file_path, notebook_path, description, skill, context: String?
+        let questions: [RawQuestionItem]?
+        private enum Key: String, CodingKey {
+            case command, file_path, notebook_path, description, skill, context, questions
+        }
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: Key.self)
             func text(_ key: Key) -> String? { try? fields.decodeIfPresent(String.self, forKey: key) }
@@ -199,6 +241,45 @@ struct ClaudeLine: Decodable {
             notebook_path = text(.notebook_path)
             description = text(.description)
             skill = text(.skill)
+            context = text(.context)
+            questions = try? fields.decodeIfPresent([RawQuestionItem].self, forKey: .questions)
+        }
+
+        func pendingQuestion(id: String, at time: TimeInterval) -> PendingQuestion? {
+            guard let raw = questions, !raw.isEmpty else { return nil }
+            let items: [QuestionItem] = raw.enumerated().compactMap { idx, item in
+                guard let prompt = item.question?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty else {
+                    return nil
+                }
+                let options: [QuestionOption] = (item.options ?? []).enumerated().compactMap { oidx, opt in
+                    guard let label = opt.label?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty else {
+                        return nil
+                    }
+                    return QuestionOption(
+                        id: opt.id?.nonempty ?? "o\(oidx + 1)",
+                        label: label,
+                        description: opt.description?.trimmingCharacters(in: .whitespacesAndNewlines).nonempty
+                    )
+                }
+                let type: QuestionItemType = options.isEmpty ? .text : (item.multiSelect == true ? .multiSelect : .singleSelect)
+                return QuestionItem(
+                    id: item.id?.nonempty ?? "q\(idx + 1)",
+                    header: item.header?.trimmingCharacters(in: .whitespacesAndNewlines).nonempty,
+                    prompt: prompt,
+                    type: type,
+                    options: options,
+                    allowOther: !options.isEmpty,
+                    allowNote: !options.isEmpty
+                )
+            }
+            guard !items.isEmpty else { return nil }
+            return PendingQuestion(
+                id: id,
+                kind: .question,
+                context: context?.trimmingCharacters(in: .whitespacesAndNewlines).nonempty,
+                items: items,
+                askedAt: time
+            )
         }
     }
     struct Block: Decodable {
@@ -349,7 +430,13 @@ public struct ClaudeTranscript: Equatable {
         case "user":
             let blocks = line.message?.blocks ?? []
             let results = Set(blocks.compactMap(\.tool_use_id))
-            if !results.isEmpty { turn?.tools.removeAll { results.contains($0.id) } }
+            if !results.isEmpty {
+                turn?.tools.removeAll { results.contains($0.id) }
+                for id in results {
+                    turn?.openQuestions.removeValue(forKey: id)
+                    turn?.openQuestionIDs.removeAll { $0 == id }
+                }
+            }
             // Steps are independent of `tools`: a returned tool keeps its step, followed by the result.
             for block in blocks where block.type == "tool_result" {
                 turn?.record(.result, at: time, StepText.resultSummary(block.output))
@@ -362,6 +449,11 @@ public struct ClaudeTranscript: Equatable {
                 if block.type == "tool_use", let id = block.id, let name = block.name {
                     turn?.tools.removeAll { $0.id == id }
                     turn?.tools.append(ClaudeTool(id: id, name: name, input: block.input))
+                    if name == "AskUserQuestion", let q = block.input?.pendingQuestion(id: id, at: time) {
+                        turn?.openQuestions[id] = q
+                        turn?.openQuestionIDs.removeAll { $0 == id }
+                        turn?.openQuestionIDs.append(id)
+                    }
                     let step = ClaudeTool.step(name: name, input: block.input)
                     turn?.record(step.kind, at: time, step.text)
                 } else if block.type == "text", let text = block.text, let sentence = text.commentarySentence {
@@ -373,6 +465,8 @@ public struct ClaudeTranscript: Equatable {
         case "system" where line.subtype == "turn_duration":
             turn?.ended = true
             turn?.tools = []
+            turn?.openQuestions = [:]
+            turn?.openQuestionIDs = []
             turn?.stepBuffer = StepBuffer()
             turn?.pendingBackgroundAgents = line.pendingBackgroundAgentCount ?? 0
         default: break
@@ -412,12 +506,11 @@ public struct ClaudeTranscriptReader {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         let current = try FileStamp(file)
-        let end = try file.seekToEnd()
-        if stamp != current || end < cursor.offset {
+        let end = current.length
+        if current.needsReplay(after: stamp, consumed: cursor.offset) {
             let total = bytesRead
             self = ClaudeTranscriptReader()
             bytesRead = total
-            stamp = current
             cursor.offset = try Self.replayOffset(file, through: end, counting: &bytesRead)
             // Titles are re-appended now and then, possibly before the replayed turn.
             for marker in Self.titleMarkers {
@@ -435,6 +528,7 @@ public struct ClaudeTranscriptReader {
                 transcript.consume(line, modifiedAt: current.modifiedAt)
             }
         }
+        stamp = current
     }
 
     /// JSONDecoder may repair invalid UTF-8 inside strings; such a line is damaged, so skip it.
@@ -512,16 +606,26 @@ public struct ClaudeSummary {
     public var lossCount: Int { losses.count }
 
     public mutating func collect(_ sessions: [ClaudeSession], now: TimeInterval) -> TaskList {
+        collect(sessions, now: now, unverifiedIDs: [])
+    }
+
+    package mutating func collect(_ sessions: [ClaudeSession], now: TimeInterval,
+                                  unverifiedIDs: Set<String>) -> TaskList {
         var tasks: [TaskRow] = []
         var interrupted: [InterruptedRow] = []
-        var seen = Set<String>()
+        // Preserve the original loss time even after its ten-minute display window.
+        // Only a verified dead session below can show an interrupted row.
+        var seen = unverifiedIDs
         for session in sessions {
             let record = session.record
             guard record.isTask, record.claimsRunning else { continue }
             let turn = session.transcript?.turn
             let title = Self.title(record, session.transcript)
-            let turnID = turn?.id ?? "status-\(Int(record.statusUpdatedAt ?? 0))"
+            let updated = record.statusUpdatedAt.flatMap { SessionTime.milliseconds.contains($0) ? $0 : nil }
+            let turnID = turn?.id ?? "status-\(Int(updated ?? 0))"
             guard session.alive else {
+                // A malformed start without a process timestamp cannot establish PID reuse.
+                guard record.sessionStart != nil else { continue }
                 // Normal exit deletes the record; a busy record of a dead process was killed mid-turn.
                 seen.insert(record.sessionId)
                 var row = losses[record.sessionId] ?? InterruptedRow(threadId: record.sessionId, turnId: turnID,
@@ -534,7 +638,7 @@ public struct ClaudeSummary {
             let waiting = record.status == "waiting"
             // An idle session showing a local menu (/model, /config) also reports "dialog open".
             if waiting, record.waitingFor == "dialog open", turn?.ended != false { continue }
-            let startedAt = turn?.startedAt ?? (record.statusUpdatedAt ?? record.startedAt) / 1000
+            guard let startedAt = turn?.startedAt ?? updated.map({ $0 / 1000 }) ?? record.sessionStart else { continue }
             let lastEventAt = turn?.lastEventAt ?? startedAt
             var activity: String
             if waiting {
@@ -549,17 +653,48 @@ public struct ClaudeSummary {
                     ? "正在等待 \(turn.pendingBackgroundAgents) 个后台子代理" : "后台任务进行中"
             } else {
                 activity = turn?.tools.last?.activity ?? turn?.commentary ?? "进行中"
-                let quiet = now - lastEventAt
-                if turn != nil, quiet >= 120 { activity += " · \(durationText(minutes: Int(quiet / 60)))无新记录" }
+                if turn != nil, let quiet = SessionTime.elapsed(since: lastEventAt, now: now), quiet >= 120 {
+                    activity += " · \(durationText(minutes: quiet / 60))无新记录"
+                }
             }
             let surface = record.surface
             var row = TaskRow(threadId: record.sessionId, turnId: turnID, title: title, hosting: surface.hosting,
                               source: surface.source, approvalReadable: true, lastEventAt: lastEventAt, cwd: record.cwd,
                               activity: activity, waiting: waiting, startedAt: startedAt,
-                              elapsedSeconds: max(0, Int((now - startedAt).rounded(.down))))
+                              elapsedSeconds: SessionTime.elapsed(since: startedAt, now: now) ?? 0)
             row.agent = .claude
             row.pid = record.pid
+            // Session creation is an elapsed-time fallback, not evidence of recent activity.
+            row.observesActivity = turn != nil || updated != nil
             row.claudeSteps = turn?.steps ?? []
+            if let structured = turn?.activeQuestion {
+                row.pendingQuestion = structured
+            } else if waiting {
+                switch record.waitingFor {
+                case "permission prompt", "sandbox request":
+                    let pendingTool = turn?.tools.last
+                    row.pendingQuestion = PendingQuestion.approval(
+                        id: "claude-perm-\(turnID)",
+                        command: pendingTool?.command,
+                        toolName: pendingTool?.name,
+                        askedAt: lastEventAt
+                    )
+                case "input needed":
+                    row.pendingQuestion = PendingQuestion.freeText(
+                        id: "claude-input-\(turnID)",
+                        prompt: turn?.commentary ?? "Claude Code 正在等待你回答提问",
+                        context: nil,
+                        askedAt: lastEventAt
+                    )
+                default:
+                    row.pendingQuestion = PendingQuestion.freeText(
+                        id: "claude-wait-\(turnID)",
+                        prompt: turn?.commentary ?? "Claude Code 正在等待你确认后继续",
+                        context: nil,
+                        askedAt: lastEventAt
+                    )
+                }
+            }
             if let reading = session.contextReading,
                reading.observedAt >= (session.transcript?.contextObservedAt ?? 0) {
                 if reading.percent != nil || reading.tokens != nil {

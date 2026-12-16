@@ -422,4 +422,70 @@ func checkAGY(_ dir: URL) throws {
           && batchHalf.count == 5 && batchHalf.interrupted.count == 5 && countsHalf == (5, 5, 5)
           && batchExpired.tasks.isEmpty && batchExpired.interrupted.isEmpty
           && cached.transcriptCount == 0 && cached.seenCount == 0 && cached.lossCount == 0)
+
+    try checkAGYTranscriptCache(root.appendingPathComponent("revisions"), host: cliHost, start: t0)
+}
+
+private func checkAGYTranscriptCache(_ directory: URL, host: AGYHost, start: TimeInterval) throws {
+    let db = try AGYTestDB(directory: directory)
+    let id = UUID().uuidString.lowercased()
+    let url = directory.appendingPathComponent("brain/\(id)/.system_generated/logs/transcript.jsonl")
+    let env = ["TASKPULSE_AGY_DIR": directory.path]
+    var sessions = AGYSessions(client: .cli, environment: env)
+    var console = SessionConsoleTail()
+    func sample(_ time: TimeInterval) throws -> TaskRow? {
+        try console.update(url, agent: .agy)
+        return try sessions.poll(hosts: [id: [host]], now: start + time, includingSubagents: true).tasks.first
+    }
+    func transcript(_ title: String, tokens: Int) throws -> Data {
+        let input = try agyJSONLine(["type": "USER_INPUT", "created_at": agyISO(start), "content": title])
+        let body = "Created At: \(agyISO(start))\r\nCompleted At: \(agyISO(start + 1))\n\n\(title)\r\n第二行\u{2028}第三行"
+        return try input + agyJSONLine(["type": "GENERIC", "created_at": agyISO(start + 1), "status": "WAITING",
+                                        "input_tokens": tokens, "content": body])
+    }
+    try db.upsert(id: id, title: "摘要", startedAt: agyISO(start))
+    let original = try transcript("旧", tokens: 11)
+    try writeAGYTranscript(base: directory, id: id, raw: original)
+    let mtime = Date(timeIntervalSince1970: start)
+    try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: url.path)
+    let first = try sample(10)
+    let stable = try sample(11)
+    check("AGY 复用未变转录时继续计时，保留步骤、用量，终端不重复读取",
+          first?.waiting == true && first?.steps.last?.text == "旧 第二行 第三行"
+          && stable == first && stable?.elapsedSeconds == 11 && stable?.contextUsage?.usedTokens == 11
+          && console.bytesRead == original.count && console.lines.last?.text == "旧\n第二行\n第三行")
+
+    try db.upsert(id: id, title: "摘要", startedAt: agyISO(start + 2))
+    let next = try sample(12)
+    try db.upsert(id: id, title: "摘要")
+    let restored = try sample(13)
+    check("AGY 仅数据库更新轮次时重算等待、标题和步骤，保留最近用量，清空起点可恢复",
+          next?.waiting == false && next?.title == "摘要" && next?.steps.isEmpty == true
+          && next?.contextUsage?.usedTokens == 11 && restored == first && console.bytesRead == original.count)
+
+    let changed = try transcript("新", tokens: 22)
+    let file = try FileHandle(forWritingTo: url)
+    defer { try? file.close() }
+    try file.write(contentsOf: changed)
+    try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: url.path)
+    let rewritten = try sample(14)
+    check("AGY 同文件等长覆盖并恢复修改时间时面板与只读终端同时刷新",
+          original.count == changed.count && rewritten?.title == "新" && rewritten?.contextUsage?.usedTokens == 22
+          && rewritten?.steps.last?.text == "新 第二行 第三行" && console.lines.map(\.text) == ["新", "新\n第二行\n第三行"])
+
+    let result = try agyJSONLine(["type": "GENERIC", "created_at": agyISO(start + 3),
+                                  "content": "Created At: 非时间\n\nCompleted At: \(agyISO(start))"])
+    try file.write(contentsOf: result.dropLast())
+    let partial = try sample(15)
+    try file.write(contentsOf: Data([10]))
+    let complete = try sample(16)
+    check("AGY 半行补齐后更新步骤，保留无效时间头和正文空行",
+          partial == rewritten && complete?.steps.count == 2 && complete?.steps.last?.text.hasPrefix("Created At: 非时间") == true
+          && console.lines.last?.text == "Created At: 非时间\n\nCompleted At: \(agyISO(start))")
+
+    try db.upsert(id: id, title: "摘要", startedAt: agyISO(start))
+    try file.truncate(atOffset: 0)
+    let empty = try sample(17)
+    check("AGY 截断后不沿用旧标题、等待、用量或终端内容",
+          empty?.title == "摘要" && empty?.waiting == false && empty?.contextUsage == nil && console.lines.isEmpty)
 }

@@ -15,6 +15,8 @@ import uuid
 root = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory(dir=root / ".build") as scratch:
     home = Path(scratch)
+    subprocess.run([sys.executable, "-ISB", root / "scripts/checks/ClaudeStatusLineChecks.py"],
+                   cwd=home, env={"HOME": scratch, "TMPDIR": scratch, "PATH": "/usr/bin:/bin"}, check=True)
     (home / "sessions").mkdir()
     agy = home / "antigravity-cli"
     desktop = home / "antigravity"
@@ -191,7 +193,9 @@ with tempfile.TemporaryDirectory(dir=root / ".build") as scratch:
         app_objects.extend(o for o in command["objects"] if not o.endswith("/Launcher.swift.o"))
     probe = home / "ConsolePanelChecks"
     subprocess.run([*swift, *app_objects, root / "scripts/checks/ConsolePanelChecks.swift", "-o", probe], check=True)
-    subprocess.run([probe], cwd=root, check=True)
+    # The mounted panel uses isolated quota fixtures and must stay offline even with a saved preference.
+    subprocess.run([probe, "-quotaOnline", "NO"], cwd=root, check=True,
+                   env={k: v for k, v in os.environ.items() if k != "TASKPULSE_UI_DEMO"})
 
     # Verify a stateful Collector reports an agy interrupted row when a host exits while DB stays RUNNING.
     agy_probe_src = home / "AGYInterruptedProbe.swift"

@@ -15,7 +15,7 @@ extension String {
         return title.trimmingCharacters(in: .whitespaces).shortened(to: 40)
     }
 
-    var singleLineActivity: String {
+    package var singleLineActivity: String {
         // Remove matching Markdown delimiters and keep an unpaired backtick literal.
         let plain = contains("`") ? replacingOccurrences(
             of: #"(?<!`)(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)"#, with: "$2",
@@ -37,7 +37,7 @@ extension String {
         return text.shortened(to: 60)
     }
 
-    func shortened(to limit: Int) -> String {
+    package func shortened(to limit: Int) -> String {
         let visible = prefix(limit)
         return visible.endIndex == endIndex ? self : visible + "…"
     }

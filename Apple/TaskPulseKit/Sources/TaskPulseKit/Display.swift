@@ -2,15 +2,21 @@ import Foundation
 
 /// Elapsed time in the same format as the Mac panel: m:ss under an hour, h:mm:ss beyond.
 public enum ElapsedFormat {
+    // A wire value or clock difference can exceed the integer range, even when both dates are finite.
+    private static func wholeSeconds(_ interval: TimeInterval) -> Int64? {
+        guard let seconds = Int64(exactly: interval.rounded(.down)) else { return nil }
+        return max(0, seconds)
+    }
+
     public static func text(startedAt: TimeInterval, now: TimeInterval) -> String {
-        let seconds = max(0, Int((now - startedAt).rounded(.down)))
-        if seconds < 3600 { return String(format: "%d:%02d", seconds / 60, seconds % 60) }
-        return String(format: "%d:%02d:%02d", seconds / 3600, (seconds / 60) % 60, seconds % 60)
+        guard let seconds = wholeSeconds(now - startedAt) else { return "—" }
+        if seconds < 3600 { return String(format: "%lld:%02lld", seconds / 60, seconds % 60) }
+        return String(format: "%lld:%02lld:%02lld", seconds / 3600, (seconds / 60) % 60, seconds % 60)
     }
 
     /// "刚刚", "12 秒前", "3 分钟前": how stale the last good data is.
     public static func ago(_ seconds: TimeInterval) -> String {
-        let s = max(0, Int(seconds))
+        guard let s = wholeSeconds(seconds) else { return "未知" }
         if s < 5 { return "刚刚" }
         if s < 60 { return "\(s) 秒前" }
         if s < 3600 { return "\(s / 60) 分钟前" }

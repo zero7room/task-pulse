@@ -28,12 +28,12 @@ import UserNotifications
     let available: Bool
 
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private var state = NotificationState()
+    @ObservationIgnored private var tracker = NotificationTracker()
     @ObservationIgnored private var authorized: Bool?
     @ObservationIgnored private var pending: [PulseNotification] = []
     @ObservationIgnored private var asking = false
     /// 013: called on the main queue when the user clicks a delivered TaskPulse notification.
-    @ObservationIgnored var onOpenTask: ((String) -> Void)?
+    @ObservationIgnored var onOpenTask: ((NotificationTarget?) -> Void)?
 
     init(defaults: UserDefaults = .standard, bundleIdentifier: String? = Bundle.main.bundleIdentifier) {
         self.defaults = defaults
@@ -51,24 +51,8 @@ import UserNotifications
     /// Called on the main queue for every published snapshot.
     func update(_ snapshot: Snapshot?) {
         guard let snapshot else { return }
-        let tasks = snapshot.tasks.map(NotificationInput.init)
-        let waiting = NotificationRules.waiting(previous: state, tasks: tasks, enabled: enabled && available)
-        let orphan = NotificationRules.orphan(previous: waiting.state, tasks: tasks,
-                                              enabled: orphanEnabled && available)
-        let completed = NotificationRules.completed(
-            previous: orphan.state,
-            tasks: tasks,
-            interruptedThreadIds: Set(snapshot.interrupted.map(\.threadId)),
-            allReadable: snapshot.count != nil,
-            enabled: completedEnabled && available
-        )
-        let interrupted = NotificationRules.interrupted(
-            previous: completed.state,
-            rows: snapshot.interrupted,
-            enabled: interruptedEnabled && available
-        )
-        state = interrupted.state
-        let notes = waiting.notifications + orphan.notifications + completed.notifications + interrupted.notifications
+        let notes = tracker.update(snapshot, waitingEnabled: enabled && available, orphanEnabled: orphanEnabled && available,
+                                   completedEnabled: completedEnabled && available, interruptedEnabled: interruptedEnabled && available)
         guard !notes.isEmpty else { return }
         pending.append(contentsOf: notes)
         deliver()
@@ -88,7 +72,7 @@ import UserNotifications
                 content.title = note.title
                 content.body = note.body
                 content.sound = .default
-                content.userInfo = [NotificationRules.threadIdKey: note.threadId]
+                content.userInfo = note.userInfo
                 center.add(UNNotificationRequest(identifier: note.identifier, content: content, trigger: nil))
             }
         case false?:
@@ -121,12 +105,9 @@ import UserNotifications
         defer { completionHandler() }
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
         let request = response.notification.request
-        guard let threadId = NotificationRules.targetThreadId(
-            userInfo: request.content.userInfo,
-            identifier: request.identifier
-        ) else { return }
+        let target = NotificationRules.target(userInfo: request.content.userInfo, identifier: request.identifier)
         DispatchQueue.main.async { [weak self] in
-            self?.onOpenTask?(threadId)
+            self?.onOpenTask?(target)
         }
     }
 }

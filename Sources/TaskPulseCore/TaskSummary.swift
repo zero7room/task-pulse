@@ -1,5 +1,17 @@
 import Foundation
 
+/// A finite JSON number can still be far outside the range of an integer clock.
+/// Check numeric log dates in the provider's units before using them as time or identity.
+enum SessionTime {
+    static let seconds = Date.distantPast.timeIntervalSince1970...Date.distantFuture.timeIntervalSince1970
+    static let milliseconds = (seconds.lowerBound * 1000)...(seconds.upperBound * 1000)
+
+    static func elapsed(since start: TimeInterval, now: TimeInterval) -> Int? {
+        guard let value = Int(exactly: (now - start).rounded(.down)) else { return nil }
+        return max(0, value)
+    }
+}
+
 public struct DaemonStatus {
     private enum Connection: String { case connected = "已连接", unavailable = "不可读", unused = "未使用" }
     private let connection: Connection
@@ -47,6 +59,8 @@ public struct TaskRow: Encodable, Identifiable, Equatable {
     public var pid: Int32?
     /// Human-readable reasons this task may be forgotten (empty = healthy). Filled by 004.
     public var orphanReasons: [String] = []
+    /// Local notification metadata, independent of the wording of a reason.
+    var timedOrphanReason: String?
     /// Controls available for this task. Filled by 004.
     public var controls: [TaskControl] = []
     /// Recent steps of the current turn, oldest first (007). Codex rows copy `Turn.steps`;
@@ -65,6 +79,10 @@ public struct TaskRow: Encodable, Identifiable, Equatable {
     /// Local display only, excluded from the snapshot payload and LAN protocol.
     package var transcriptURL: URL?
     package var hostStartedAt: TimeInterval?
+    /// Active unanswered question or approval request captured from this session (local display only).
+    package var pendingQuestion: PendingQuestion?
+    /// Matched interactive terminal client PID for daemon-hosted Codex sessions (used for direct reply).
+    package var terminalPID: Int32?
     public let threadId: String
     public let turnId: String
     public let title: String
@@ -112,10 +130,12 @@ public struct TaskRow: Encodable, Identifiable, Equatable {
             && lhs.cwd == rhs.cwd && lhs.activity == rhs.activity && lhs.waiting == rhs.waiting
             && lhs.startedAt == rhs.startedAt && lhs.lastEventAt == rhs.lastEventAt
             && lhs.agent == rhs.agent && lhs.pid == rhs.pid && lhs.orphanReasons == rhs.orphanReasons
+            && lhs.timedOrphanReason == rhs.timedOrphanReason
             && lhs.controls == rhs.controls && lhs.steps == rhs.steps && lhs.claudeSteps == rhs.claudeSteps
             && lhs.isSubagent == rhs.isSubagent && lhs.parentThreadID == rhs.parentThreadID && lhs.parentTitle == rhs.parentTitle
             && lhs.contextUsage == rhs.contextUsage && lhs.observesActivity == rhs.observesActivity
             && lhs.transcriptURL == rhs.transcriptURL && lhs.hostStartedAt == rhs.hostStartedAt
+            && lhs.pendingQuestion == rhs.pendingQuestion && lhs.terminalPID == rhs.terminalPID
     }
 }
 
@@ -137,6 +157,7 @@ public struct TaskList {
 }
 
 public struct TaskSummary {
+    static let interruptionLifetime: TimeInterval = 600
     private var losses = [String: InterruptedRow]()
     public init() {}
 
@@ -145,6 +166,12 @@ public struct TaskSummary {
 
     public mutating func collect(states: [String: ThreadState], owners: [String: LockOwner],
                                  daemon: DaemonStatus, titles: [String: String], now: TimeInterval) -> TaskList {
+        collect(states: states, owners: owners, daemon: daemon, titles: titles, now: now, lostAt: [:])
+    }
+
+    package mutating func collect(states: [String: ThreadState], owners: [String: LockOwner],
+                                  daemon: DaemonStatus, titles: [String: String], now: TimeInterval,
+                                  lostAt: [String: TimeInterval]) -> TaskList {
         var tasks: [TaskRow] = []
         var interrupted: [InterruptedRow] = []
         losses = losses.filter { states[$0.key]?.turn?.id == $0.value.turnId && owners[$0.key] == nil }
@@ -155,9 +182,9 @@ public struct TaskSummary {
                 ?? "\(directory) · \(id.prefix(8))".taskTitle
             guard let owner = owners[id] else {
                 if state.meta.isSubagent { continue }
-                let row = losses[id] ?? InterruptedRow(threadId: id, turnId: turn.id, title: title, interruptedAt: now)
+                let row = losses[id] ?? InterruptedRow(threadId: id, turnId: turn.id, title: title, interruptedAt: lostAt[id] ?? now)
                 losses[id] = row
-                if now - row.interruptedAt < 600 { interrupted.append(row) }
+                if now - row.interruptedAt < Self.interruptionLifetime { interrupted.append(row) }
                 continue
             }
             let hosting = owner.hosting(meta: state.meta)
@@ -165,17 +192,19 @@ public struct TaskSummary {
             let approval = terminalStatus && daemon.approvals.contains(id)
             let waiting = turn.waitingForInput || approval || (terminalStatus && daemon.userInput.contains(id))
             var activity = turn.activity(waiting: waiting, approval: approval)
-            let quiet = now - turn.lastEventAt
-            if !waiting, quiet >= 120 { activity += " · \(durationText(minutes: Int(quiet / 60)))无新记录" }
+            if !waiting, let quiet = SessionTime.elapsed(since: turn.lastEventAt, now: now), quiet >= 120 {
+                activity += " · \(durationText(minutes: quiet / 60))无新记录"
+            }
             var row = TaskRow(threadId: id, turnId: turn.id, title: title, hosting: hosting, source: state.meta.isSubagent ? "子代理" : hosting.source,
                               approvalReadable: terminalStatus || hosting == .exec, lastEventAt: turn.lastEventAt,
                               cwd: state.meta.cwd, activity: activity, waiting: waiting, startedAt: turn.startedAt,
-                              elapsedSeconds: max(0, Int((now - turn.startedAt).rounded(.down))))
+                              elapsedSeconds: SessionTime.elapsed(since: turn.startedAt, now: now) ?? 0)
             row.isSubagent = state.meta.isSubagent
             row.parentThreadID = state.meta.parentThreadID
             row.parentTitle = state.meta.parentThreadID.flatMap { titles[$0]?.taskTitle.nonempty }
             row.steps = turn.steps
             row.contextUsage = turn.contextUsage
+            row.pendingQuestion = turn.pendingQuestion(waiting: waiting, approval: approval, now: now)
             tasks.append(row)
         }
         tasks.sort {
@@ -188,7 +217,7 @@ public struct TaskSummary {
 }
 
 public func elapsedText(startedAt: TimeInterval, now: TimeInterval) -> String {
-    let seconds = max(0, Int((now - startedAt).rounded(.down)))
+    guard let seconds = SessionTime.elapsed(since: startedAt, now: now) else { return "—" }
     if seconds < 3600 { return String(format: "%d:%02d", seconds / 60, seconds % 60) }
-    return String(format: "%d:%02d:%02d", seconds / 3600, (seconds / 60) % 60, seconds % 60)
+    return String(format: "%lld:%02d:%02d", Int64(seconds / 3600), (seconds / 60) % 60, seconds % 60)
 }

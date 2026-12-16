@@ -8,7 +8,17 @@ struct LockScanner {
     static var held: [String: LockOwner] = [:]
     static var terminals: [TerminalClient] = []
     static var hostFacts: [pid_t: HostFacts] = [:]
-    init(home: URL, agySessions: [AGYSessions]) {}
+    private let home: URL
+    init(home: URL, agySessions: [AGYSessions]) { self.home = home }
+    func threadFiles(_ pid: pid_t) -> OpenThreadFiles {
+        let locks = home.appendingPathComponent("thread-writer-locks").path + "/"
+        var files = OpenThreadFiles(locksPrefix: locks, sessionsPrefix: home.appendingPathComponent("sessions").path + "/")
+        for (id, owner) in Self.held where owner.pid == pid {
+            files.insert(locks + id + ".lock")
+            for url in owner.openRollouts { files.insert(url.path) }
+        }
+        return files
+    }
     var clients: [TerminalClient] { Self.terminals }
     static var openOnly: [String: LockOwner] = [:]
     var rolloutOwners: [String: LockOwner] { Self.openOnly }
@@ -49,6 +59,13 @@ struct LockScanner {
         var s = collect([wrong, open])
         precondition(s.count == 1 && s.tasks.first?.turnId == "summer" && s.daemon == "未使用")
         print("PASS 持锁进程打开的旧分段优先于最近目录的同 id 更新文件，首行 id 错配不计")
+        LockScanner.held[id]?.facts.startedAt = 100
+        let selected = collector.collect().tasks[0]
+        precondition(collector.confirmsTarget(.terminate, on: selected))
+        LockScanner.held[id] = LockOwner(pid: 8, executable: "/bin/codex", arguments: ["exec"], openRollouts: [recent])
+        precondition(collector.currentTarget(.terminate, on: selected) != nil)
+        precondition(!collector.confirmsTarget(.terminate, on: selected))
+        print("PASS 两次采集之间持锁者已换分段，执行前的只读核对拒绝旧确认")
         s = collect([wrong])
         precondition(s.tasks.first?.turnId == "fallback")
         print("PASS 打开的候选首行不匹配时回退到目录候选")

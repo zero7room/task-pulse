@@ -16,10 +16,17 @@ final class AppModel {
     @ObservationIgnored private let store = PairingStore()
     @ObservationIgnored let watch = PhoneSession()
     @ObservationIgnored private var active = false
+    @ObservationIgnored private var refreshRevision = 0
+    @ObservationIgnored private var discoveryRevision = 0
 
     init() {
         paired = store.load()
-        feed.onChange = { [weak self] _ in self?.pushToWatch() }
+        browser.onChange = { [weak self] in self?.macsChanged() }
+        feed.onChange = { [weak self] _ in
+            // An intervening feed update, including a rejection, supersedes a pending pull.
+            self?.refreshRevision &+= 1
+            self?.pushToWatch()
+        }
         watch.latest = { [weak self] in self?.payload }
         watch.activate()
         pushToWatch()
@@ -29,12 +36,14 @@ final class AppModel {
 
     func becameActive() {
         active = true
+        refreshRevision &+= 1
         browser.start()
         if let client = paired?.client { feed.start(client) }
     }
 
     func resignedActive() {
         active = false
+        discoveryRevision &+= 1
         feed.stop()
         browser.stop()
         pushToWatch()
@@ -42,8 +51,12 @@ final class AppModel {
 
     /// Pull-to-refresh: one direct request, then the stream continues.
     func refresh() async {
-        guard let client = paired?.client else { return }
-        if let next = try? await client.snapshot() { feed.apply(next) }
+        guard active, let current = paired, let client = current.client else { return }
+        refreshRevision &+= 1
+        let revision = refreshRevision
+        guard let next = try? await client.snapshot(), !Task.isCancelled,
+              active, revision == refreshRevision, paired == current else { return }
+        feed.apply(next)
     }
 
     // MARK: Pairing
@@ -87,17 +100,22 @@ final class AppModel {
     }
 
     /// The Mac got a new IP (DHCP, another Wi-Fi): Bonjour still knows it by server id.
-    func macsChanged() {
-        guard let current = paired, let seen = browser.macs.first(where: { $0.id == current.serverId }) else { return }
+    private func macsChanged() {
+        discoveryRevision &+= 1
+        let revision = discoveryRevision
+        guard active, let current = paired, let seen = browser.macs.first(where: { $0.id == current.serverId }) else { return }
         Task {
+            guard active, revision == discoveryRevision, paired == current else { return }
             guard let (host, port) = try? await MacBrowser.resolve(seen.endpoint),
-                  host != current.host || port != current.port, var updated = paired else { return }
+                  active, revision == discoveryRevision, paired == current, browser.macs.contains(seen),
+                  host != current.host || port != current.port else { return }
+            var updated = current
             updated.host = host
             updated.port = port
             updated.name = seen.name
             store.save(updated)
             paired = updated
-            if active, let client = updated.client { feed.start(client) }
+            if let client = updated.client { feed.start(client) }
             pushToWatch()
         }
     }

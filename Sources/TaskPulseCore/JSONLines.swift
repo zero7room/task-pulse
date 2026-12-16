@@ -45,15 +45,53 @@ struct LineCursor {
 struct FileStamp: Equatable {
     let device: dev_t
     let inode: ino_t
-    let modifiedAt: TimeInterval
+    private let size: off_t
+    private let modified: timespec
+    private let changed: timespec
+    var modifiedAt: TimeInterval { Double(modified.tv_sec) + Double(modified.tv_nsec) / 1e9 }
+
+    // Incremental readers compare identity; replaceable snapshots also need the exact revision.
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.device == rhs.device && lhs.inode == rhs.inode }
+
+    func matchesVersion(_ other: Self?) -> Bool {
+        guard let other else { return false }
+        return self == other && size == other.size
+            && modified.tv_sec == other.modified.tv_sec && modified.tv_nsec == other.modified.tv_nsec
+            && changed.tv_sec == other.changed.tv_sec && changed.tv_nsec == other.changed.tv_nsec
+    }
+
+    /// The extent and revision must come from the same fstat, even during a concurrent append.
+    var length: UInt64 { UInt64(max(0, size)) }
+
+    /// Growth is incremental. A new revision without growth invalidates even a cached
+    /// partial line or a deferred reader whose offset is still zero.
+    func needsReplay(after previous: Self?, consumed offset: UInt64) -> Bool {
+        guard let previous, self == previous else { return true }
+        return length < offset || (size <= previous.size && !matchesVersion(previous))
+    }
+
+    /// A failed open can still expose a truncation via stat. A chmod changes
+    /// ctime by itself, so it cannot establish that the content was rewritten.
+    func invalidated(at url: URL) -> Bool {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return false }
+        let current = FileStamp(info)
+        return current != self || current.size < size || (current.size == size &&
+            (current.modified.tv_sec != modified.tv_sec || current.modified.tv_nsec != modified.tv_nsec))
+    }
 
     init(_ file: FileHandle) throws {
         var info = stat()
         guard fstat(file.fileDescriptor, &info) == 0 else { throw POSIXError(.EIO) }
-        modifiedAt = Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9
+        self.init(info)
+    }
+
+    init(_ info: stat) {
         device = info.st_dev
         inode = info.st_ino
+        size = info.st_size
+        modified = info.st_mtimespec
+        changed = info.st_ctimespec
     }
 }
 
@@ -64,6 +102,9 @@ public struct RolloutReader {
     private var stamp: FileStamp?
     private var cursor = LineCursor()
     private var deferred = false
+    private var turnOffset: UInt64?
+    /// Unlike a failed open, a failed replay disproves the previous cursor.
+    private(set) var failedReplay = false
     public var offset: UInt64 { cursor.offset }
     /// Cumulative bytes read from rollout files by this reader, cold-start scans included; survives resets.
     public private(set) var bytesRead: UInt64 = 0
@@ -74,14 +115,18 @@ public struct RolloutReader {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         let current = try FileStamp(file)
-        let end = try file.seekToEnd()
+        let end = current.length
         func shouldRead(_ meta: ThreadMetadata) -> Bool {
             meta.isIncluded && (meta.isSubagent ? includingSubagents : !onlySubagents)
         }
-        if stamp != current || end < offset || state == nil || (deferred && state.map { shouldRead($0.meta) } == true) {
-            guard allowColdStart else { return }
+        if current.needsReplay(after: stamp, consumed: offset) || state == nil
+            || (deferred && state.map { shouldRead($0.meta) } == true) {
+            // Lock loss only drains appends. Remember a pending reset even if the file
+            // grows again before the next owner arrives.
+            guard allowColdStart else { stamp = nil; return }
             let total = bytesRead
             self = RolloutReader()
+            failedReplay = true
             bytesRead = total
             guard let line = try Self.readLine(file, from: 0, through: end, counting: &bytesRead) else { return }
             let header = try JSONDecoder().decode(MetadataLine.self, from: line)
@@ -93,17 +138,78 @@ public struct RolloutReader {
                 cursor.offset = try Self.replayOffset(file, from: UInt64(line.count + 1), through: end,
                                                       counting: &bytesRead)
             }
-            stamp = current
         }
         guard let meta = state?.meta, expectedID == nil || expectedID == meta.id else { return }
-        guard shouldRead(meta) else { deferred = true; return }
+        guard shouldRead(meta) else {
+            deferred = true
+            stamp = current
+            failedReplay = false
+            return
+        }
         let decoder = JSONDecoder()
         let before = cursor.bytesRead
         defer { bytesRead += cursor.bytesRead - before }
+        var lineStart = offset - UInt64(cursor.partial.count)
         try cursor.read(file, through: end) { data in
+            defer { lineStart += UInt64(data.count + 1) }
             if let record = try? decoder.decode(RolloutRecord.self, from: data) {
+                // A duplicate start preserves the current turn. A start after its end does not.
+                if case let .start(id, _) = record.event, id != state?.turn?.id { turnOffset = lineStart }
                 state?.consume(record, modifiedAt: current.modifiedAt)
             }
+        }
+        stamp = current
+        failedReplay = false
+    }
+
+    /// On confirmation only, verify the two records the incremental reader relied on.
+    /// An in-place rewrite that grew can otherwise look like a regular append.
+    func confirmsTurn(of previous: Self, at url: URL) -> Bool {
+        guard let stamp, !stamp.needsReplay(after: previous.stamp, consumed: previous.offset),
+              offset == stamp.length, cursor.partial.isEmpty, let turn = state?.turn,
+              let start = turnOffset, start == previous.turnOffset, start < offset,
+              let file = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? file.close() }
+        let decoder = JSONDecoder()
+        var bytes: UInt64 = 0
+        guard let head = try? Self.readLine(file, from: 0, through: offset, counting: &bytes),
+              let meta = try? decoder.decode(MetadataLine.self, from: head),
+              meta.type == "session_meta", meta.payload.id == state?.meta.id, meta.payload.isIncluded,
+              !meta.payload.isSubagent, meta.payload.isExec == state?.meta.isExec,
+              let line = try? Self.readLine(file, from: start, through: offset, counting: &bytes),
+              case let .start(id, time) = try? decoder.decode(RolloutEvent.self, from: line),
+              id == turn.id, time == turn.startedAt else { return false }
+        var info = stat()
+        return stat(url.path, &info) == 0 && stamp.matchesVersion(FileStamp(info))
+    }
+
+    func canResume(at url: URL) -> Bool { stamp?.invalidated(at: url) == false }
+
+    /// A main-thread header opened only to check for a subagent is not a held session.
+    var tracksMainThread: Bool { !deferred && state?.meta.isSubagent == false }
+
+    /// An unchanged file or its successfully drained suffix is evidence. A failed
+    /// read may be retried, but a replaced or rewritten log must await a real lock.
+    mutating func drain(_ url: URL, expectedID: String, afterGap: Bool) -> Bool {
+        guard stamp != nil else { return false }
+        // A partial read can already have consumed an end marker. Only commit
+        // when the observed extent was reached, or when replay is required.
+        var attempt = self
+        defer { bytesRead = attempt.bytesRead }
+        do {
+            try attempt.update(from: url, expectedID: expectedID, allowColdStart: false)
+            guard let end = attempt.stamp?.length else { stamp = nil; return false }
+            guard end == attempt.offset else { return false }
+            // After a gap, the tail alone cannot identify another turn's owner.
+            if afterGap, let next = attempt.state?.turn, next.id != state?.turn?.id {
+                stamp = nil
+                return false
+            }
+            self = attempt
+            return true
+        } catch {
+            if !canResume(at: url) { stamp = nil }
+            return false
         }
     }
 
@@ -173,11 +279,10 @@ public struct ThreadNames {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         let current = try FileStamp(file)
-        let end = try file.seekToEnd()
-        if stamp != current || end < cursor.offset {
+        let end = current.length
+        if current.needsReplay(after: stamp, consumed: cursor.offset) {
             let total = bytesRead
             self = ThreadNames()
-            stamp = current
             bytesRead = total
         }
         struct Name: Decodable { let id: String; let thread_name: String }
@@ -188,5 +293,6 @@ public struct ThreadNames {
             guard let entry = try? decoder.decode(Name.self, from: data) else { return }
             titles[entry.id] = entry.thread_name.trimmingCharacters(in: .whitespacesAndNewlines).nonempty
         }
+        stamp = current
     }
 }

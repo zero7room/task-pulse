@@ -110,6 +110,97 @@ struct TerminalScreenTarget: Equatable {
         }
         send(Frame(message: "终端已关闭或前台进程已改变。"))
     }
+
+    var appDisplayName: String {
+        bundle == "com.googlecode.iterm2" ? "iTerm2" : "终端"
+    }
+
+    /// Sends a reply string directly to this verified foreground terminal tab/session.
+    /// Must be called off the main thread. Never steals window focus.
+    func sendReply(_ text: String) -> Result<String, TerminalReplyError> {
+        guard stillForeground else {
+            return .failure(.sessionChanged("原终端进程已离开前台或已退出"))
+        }
+        let cleaned = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let escaped = Self.escapeAppleScript(cleaned)
+        let writeStatement: String
+        if bundle == "com.apple.Terminal" {
+            writeStatement = """
+            repeat with tabRef in tabs of win
+                if tty of tabRef is wanted then
+                    do script "\(escaped)" in tabRef
+                    return "ok"
+                end if
+            end repeat
+            """
+        } else {
+            writeStatement = """
+            repeat with tabRef in tabs of win
+                repeat with pane in sessions of tabRef
+                    if tty of pane is wanted then
+                        tell pane to write text "\(escaped)"
+                        return "ok"
+                    end if
+                end repeat
+            end repeat
+            """
+        }
+        let source = """
+        set wanted to "\(tty)"
+        with timeout of 4 seconds
+            tell application id "\(bundle)"
+                repeat with win in windows
+                    \(writeStatement)
+                end repeat
+            end tell
+        end timeout
+        return "not_found"
+        """
+        guard let script = NSAppleScript(source: source) else {
+            return .failure(.scriptFailed("无法构造终端发送脚本"))
+        }
+        var error: NSDictionary?
+        let output = script.executeAndReturnError(&error)
+        if let error {
+            let code = error[NSAppleScript.errorNumber] as? Int
+            if code == -1743 {
+                return .failure(.permissionDenied("未获\(appDisplayName)自动化权限，请在「系统设置 › 隐私与安全性 › 自动化」中允许 TaskPulse"))
+            }
+            let detail = (error[NSAppleScript.errorMessage] as? String) ?? "发送失败"
+            return .failure(.scriptFailed("向\(appDisplayName)发送答复失败：\(detail)"))
+        }
+        guard output.stringValue == "ok" else {
+            return .failure(.sessionChanged("未在\(appDisplayName)中找到对应的会话标签页"))
+        }
+        return .success("已直接发送答复到\(appDisplayName)会话")
+    }
+
+    private static func escapeAppleScript(_ raw: String) -> String {
+        var out = ""
+        out.reserveCapacity(raw.count + 8)
+        for ch in raw {
+            switch ch {
+            case "\\": out += "\\\\"
+            case "\"": out += "\\\""
+            case "\n": out += "\\n"
+            case "\t": out += "\\t"
+            default: out.append(ch)
+            }
+        }
+        return out
+    }
+}
+
+enum TerminalReplyError: Error {
+    case sessionChanged(String)
+    case permissionDenied(String)
+    case scriptFailed(String)
+
+    var message: String {
+        switch self {
+        case .sessionChanged(let m), .permissionDenied(let m), .scriptFailed(let m): return m
+        }
+    }
 }
 
 /// Exactly one read-only helper for an explicit screen view. Closing the view also interrupts a pending Apple event.

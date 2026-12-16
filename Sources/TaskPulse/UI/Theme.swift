@@ -1,56 +1,87 @@
 import AppKit
 import SwiftUI
 
-// MARK: - Theme "曜石 Obsidian"
-// Neutral near-black with a warm white ink. Depth comes from light (ambient glow, a
-// specular rim) and brightness steps, not from stacked grey cards. Colour carries
-// meaning only: jade = running, amber = needs you. Mist marks tasks that may be
-// forgotten and coral appears only on the destructive confirmation.
+// MARK: - Theme "Thruster Dark"
+// Layered slate-navy dark surfaces (#12161c -> #171c23 -> #1b2028 -> #202731 -> #232a34 -> #29313c)
+// with crisp cool-white ink (#e8edf4 / #bdc7d5 / #acb9c9 / #68778b) and restrained semantic accents:
+// run = blue (#90c2ff), ok/jade = emerald (#70d8b4), wait/amber = gold (#f4c37b),
+// stop/coral = rose-red (#ff9a95), mist/resumed = lavender (#c0b3ff).
 
 enum Theme {
-    static let canvasTop = Color(red: 0.062, green: 0.066, blue: 0.078)     // #101114
-    static let canvasBottom = Color(red: 0.027, green: 0.029, blue: 0.035)  // #070709
+    // Surface ladder
+    static let ground = Color(red: 0.071, green: 0.086, blue: 0.110)          // #12161c
+    static let rail = Color(red: 0.090, green: 0.110, blue: 0.137)            // #171c23
+    static let canvasTop = rail                                                // #171c23
+    static let canvasBottom = ground                                           // #12161c
 
-    static let ink = Color(red: 0.957, green: 0.953, blue: 0.937)           // #F4F3EF
-    static let secondary = ink.opacity(0.70)
-    static let tertiary = ink.opacity(0.50)
-    static let faint = ink.opacity(0.32)
+    static let surface = Color(red: 0.106, green: 0.125, blue: 0.157)         // #1b2028
+    static let surfacePure = Color(red: 0.125, green: 0.153, blue: 0.192)     // #202731
+    static let surfaceSunken = Color(red: 0.137, green: 0.165, blue: 0.204)   // #232a34
+    static let surfaceTray = Color(red: 0.161, green: 0.192, blue: 0.235)     // #29313c
+    static let surface2 = Color(red: 0.200, green: 0.243, blue: 0.298)        // #333e4c
+    static let surfaceHover = Color(red: 0.165, green: 0.200, blue: 0.251)    // #2a3340
+    static let surfaceSelected = Color(red: 0.176, green: 0.243, blue: 0.329) // #2d3e54
+    static let selectionInk = Color(red: 0.882, green: 0.925, blue: 1.000)    // #e1ecff
+    static let selectionBorder = Color(red: 0.412, green: 0.545, blue: 0.702) // #698bb3
 
-    static let hairline = Color.white.opacity(0.075)
-    static let hairlineStrong = Color.white.opacity(0.14)
-    static let surface = Color.white.opacity(0.026)
-    static let surfaceHover = Color.white.opacity(0.068)
-    static let surfaceBorder = Color.white.opacity(0.055)
-    static let surfaceBorderHover = Color.white.opacity(0.13)
-    static let wash = Color.white.opacity(0.055)
-    static let washStrong = Color.white.opacity(0.09)
-    static let track = Color.white.opacity(0.11)
-    static let well = Color.black.opacity(0.34)
-    /// Keyboard focus on a row: neutral, so it never reads as a task state.
-    static let focusRing = ink.opacity(0.48)
+    // Ink ladder
+    static let ink = Color(red: 0.910, green: 0.929, blue: 0.957)             // #e8edf4
+    static let secondary = Color(red: 0.741, green: 0.780, blue: 0.835)       // #bdc7d5
+    static let tertiary = Color(red: 0.675, green: 0.725, blue: 0.788)        // #acb9c9
+    static let faint = Color(red: 0.408, green: 0.467, blue: 0.545)           // #68778b
 
-    /// Running.
-    static let jade = Color(red: 0.49, green: 0.90, blue: 0.81)             // #7DE5CF
-    static let jadeDeep = Color(red: 0.11, green: 0.50, blue: 0.48)         // #1C807A
-    /// Needs the user.
-    static let amber = Color(red: 0.95, green: 0.76, blue: 0.48)            // #F2C27A
-    static let amberDeep = Color(red: 0.80, green: 0.47, blue: 0.27)        // #CC7845
-    /// May be forgotten: cooler and quieter than either accent.
-    static let mist = Color(red: 0.74, green: 0.73, blue: 0.93)             // #BDBAED
-    /// Destructive confirmation only.
-    static let coral = Color(red: 0.95, green: 0.54, blue: 0.48)            // #F28A7A
-    static let slate = Color(red: 0.42, green: 0.47, blue: 0.60)
-    /// Second hue of the ambient light, never used for text.
-    static let indigo = Color(red: 0.33, green: 0.36, blue: 0.82)
+    // Cool blue-tinted borders & washes (rgb(207 225 250 / ...))
+    private static let lineTint = Color(red: 0.812, green: 0.882, blue: 0.980)
+    static let hairline = lineTint.opacity(0.115)
+    static let hairlineStrong = lineTint.opacity(0.24)
+    static let surfaceBorder = lineTint.opacity(0.11)
+    static let surfaceBorderHover = lineTint.opacity(0.24)
+    static let wash = lineTint.opacity(0.065)
+    static let washStrong = lineTint.opacity(0.12)
+    static let track = lineTint.opacity(0.13)
+    static let well = Color(red: 0.059, green: 0.075, blue: 0.098)            // #0f1319
+    /// Keyboard focus ring: crisp focus blue.
+    static let focusRing = run.opacity(0.75)
+
+    // Semantic status colors
+    /// Active execution / running info accent (--run)
+    static let run = Color(red: 0.565, green: 0.761, blue: 1.000)             // #90c2ff
+    static let runBg = Color(red: 0.118, green: 0.204, blue: 0.314)           // #1e3450
+    /// Healthy / completed / live pulse (--ok)
+    static let jade = Color(red: 0.439, green: 0.847, blue: 0.706)            // #70d8b4
+    static let jadeDeep = Color(red: 0.086, green: 0.231, blue: 0.204)        // #163b34
+    /// Needs the user / pending question (--wait)
+    static let amber = Color(red: 0.957, green: 0.765, blue: 0.482)           // #f4c37b
+    static let amberDeep = Color(red: 0.255, green: 0.196, blue: 0.125)       // #413220
+    /// May be forgotten / resumed (--c-resumed)
+    static let mist = Color(red: 0.753, green: 0.702, blue: 1.000)            // #c0b3ff
+    static let mistDeep = Color(red: 0.204, green: 0.180, blue: 0.314)        // #342e50
+    /// Error / destructive confirmation (--stop)
+    static let coral = Color(red: 1.000, green: 0.604, blue: 0.584)           // #ff9a95
+    static let coralDeep = Color(red: 0.275, green: 0.157, blue: 0.180)       // #46282e
+    static let slate = Color(red: 0.478, green: 0.537, blue: 0.624)           // #7a899f
+    /// Ambient companion hue, never used for body text.
+    static let indigo = Color(red: 0.325, green: 0.431, blue: 0.565)          // #536e90
+
+    /// Execution glyph category palette.
+    enum Exec {
+        static let gold = Color(red: 0.965, green: 0.773, blue: 0.388)        // #f6c563
+        static let violet = Color(red: 0.733, green: 0.616, blue: 1.000)      // #bb9dff
+        static let sky = Color(red: 0.443, green: 0.788, blue: 0.984)         // #71c9fb
+        static let pink = Color(red: 0.976, green: 0.569, blue: 0.827)        // #f991d3
+        static let teal = Color(red: 0.333, green: 0.855, blue: 0.792)        // #55daca
+        static let indigo = Color(red: 0.635, green: 0.675, blue: 1.000)      // #a2acff
+        static let coral = Color(red: 1.000, green: 0.616, blue: 0.486)       // #ff9d7c
+    }
 
     /// Subtle monogram tints per agent.
-    static let codexTint = Color(red: 0.84, green: 0.92, blue: 1.0)
-    static let claudeTint = Color(red: 1.0, green: 0.91, blue: 0.80)
-    static let agyTint = Color(red: 0.82, green: 0.95, blue: 0.92)
+    static let codexTint = Color(red: 0.565, green: 0.761, blue: 1.000)       // #90c2ff
+    static let claudeTint = Color(red: 0.965, green: 0.773, blue: 0.518)      // #f6c584
+    static let agyTint = Color(red: 0.439, green: 0.847, blue: 0.706)         // #70d8b4
 
-    /// Window corner radius; row highlights sit concentric inside it (20 − 8 inset = 12).
-    static let windowRadius: CGFloat = 20
-    static let rowRadius: CGFloat = 12
+    /// Window corner radius; row highlights sit concentric inside it (18 − 8 inset = 10).
+    static let windowRadius: CGFloat = 18
+    static let rowRadius: CGFloat = 10
     static let rowInset: CGFloat = 8
 }
 
@@ -60,32 +91,28 @@ enum PanelMood: Equatable {
     var accent: Color {
         switch self {
         case .waiting: return Theme.amber
-        case .running: return Theme.jade
+        case .running: return Theme.run
         case .idle: return Theme.slate
         }
     }
-    /// Two-hue ambient light: the key colour from the left, a deeper companion from the right.
+    /// Restrained top ambient sheen so dark slate surfaces stay crisp and readable.
     var light: (key: Color, fill: Color, strength: Double) {
         switch self {
-        case .waiting: return (Theme.amber, Theme.indigo, 0.24)
-        case .running: return (Theme.jadeDeep, Theme.indigo, 0.34)
-        case .idle: return (Theme.slate, Theme.indigo, 0.20)
+        case .waiting: return (Theme.amber, Theme.indigo, 0.16)
+        case .running: return (Theme.run, Theme.jade, 0.15)
+        case .idle: return (Theme.slate, Theme.indigo, 0.12)
         }
     }
 }
 
 // MARK: - One clock for all motion
-// Moving parts read one periodic clock instead of running their own animations. Measured on
-// the open panel: any clock tick costs about 10–13 ms of CPU however little changes, because
-// SwiftUI walks the panel's graph and AppKit runs a display cycle. So everything that moves
-// shares one beat per second (elapsed times, status lights) and the pulse trace takes one
-// extra half-beat: two passes per second in total. A closed panel renders nothing and has no clock.
+// Everything that moves slowly (elapsed times, status lights) shares one beat per second.
+// The heartbeat ECG canvas manages its own isolated high-FPS TimelineView.
 
 enum PanelClock {
-    /// Seconds between beats. Everything that moves uses this one interval.
+    /// Seconds between beats for elapsed labels and status dots.
     static let beat: TimeInterval = 1
-    /// The pulse trace moves twice per beat, so every second tick lands on a beat. Each extra
-    /// tick is one more full pass (≈10–13 ms); set this to `beat` if the CPU budget is tight.
+    /// Retained for compatibility; PulseStrip uses an isolated TimelineView(.animation).
     static let traceBeat: TimeInterval = 0.5
 }
 
@@ -115,7 +142,6 @@ struct Ticking<Content: View>: View {
 
     var body: some View {
         if live {
-            // A shared epoch puts every clock on the same beats, so all parts redraw in one pass.
             TimelineView(.periodic(from: Self.epoch, by: interval)) { content($0.date.timeIntervalSince1970) }
         } else {
             content(fixedNow)
@@ -130,8 +156,8 @@ struct SectionLabel: View {
     var tint: Color = Theme.tertiary
     var body: some View {
         Text(verbatim: text)
-            .font(.system(size: 9.5, weight: .semibold))
-            .tracking(1.4)
+            .font(.system(size: 10, weight: .semibold))
+            .tracking(1.1)
             .foregroundStyle(tint)
     }
 }
@@ -155,15 +181,15 @@ struct BarButton: View {
                 Image(systemName: symbol).font(.system(size: 10, weight: .semibold))
                 Text(verbatim: title).font(.system(size: 12, weight: prominent ? .semibold : .medium))
                     .lineLimit(1).fixedSize()
-                if let key { KeyCap(text: key, tint: tint.opacity(0.75)) }
+                if let key { KeyCap(text: key, tint: tint.opacity(0.8)) }
             }
             .foregroundStyle(hovering && !prominent ? Theme.ink : tint)
             .padding(.leading, 8).padding(.trailing, key == nil ? 8 : 5)
             .frame(height: 26)
-            .background(shape.fill(prominent ? tint.opacity(hovering ? 0.22 : 0.12)
-                                             : Color.white.opacity(hovering ? 0.09 : 0)))
-            .overlay(shape.strokeBorder(prominent ? tint.opacity(hovering ? 0.42 : 0.24)
-                                                  : Color.white.opacity(hovering ? 0.09 : 0), lineWidth: 1))
+            .background(shape.fill(prominent ? tint.opacity(hovering ? 0.24 : 0.14)
+                                             : (hovering ? Theme.surfaceHover : Color.clear)))
+            .overlay(shape.strokeBorder(prominent ? tint.opacity(hovering ? 0.46 : 0.28)
+                                                  : (hovering ? Theme.hairlineStrong : Color.clear), lineWidth: 1))
             .contentShape(shape)
         }
         .buttonStyle(TactileButtonStyle())
@@ -173,12 +199,12 @@ struct BarButton: View {
     }
 }
 
-/// Subtle tactile press feedback for borderless controls across the obsidian panel.
+/// Subtle tactile press feedback for borderless controls across the panel.
 struct TactileButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .opacity(configuration.isPressed ? 0.84 : 1)
+            .opacity(configuration.isPressed ? 0.86 : 1)
             .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
     }
 }
@@ -218,7 +244,7 @@ struct KeyCap: View {
             .font(.system(size: 10, weight: .medium, design: .rounded))
             .foregroundStyle(tint)
             .padding(.horizontal, 5).padding(.vertical, 1.5)
-            .background(RoundedRectangle(cornerRadius: 4.5, style: .continuous).fill(Color.white.opacity(0.07)))
+            .background(RoundedRectangle(cornerRadius: 4.5, style: .continuous).fill(Theme.surfaceTray))
             .overlay(RoundedRectangle(cornerRadius: 4.5, style: .continuous).strokeBorder(Theme.hairline))
             .accessibilityHidden(true)
     }

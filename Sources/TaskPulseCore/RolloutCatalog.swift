@@ -20,6 +20,7 @@ public struct RolloutCatalog {
     public var directoryCount: Int { days.count }
     /// Rollout files across the cached directories, as of the last refresh.
     public var fileCount: Int { days.values.reduce(0) { $0 + $1.files.count } }
+    var files: [URL] { days.values.flatMap(\.files) }
     /// Thread ids with a cached candidate list; only ids asked for in the last refresh.
     public var matchCount: Int { matches.count }
 

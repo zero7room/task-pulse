@@ -11,6 +11,7 @@ final class ClaudeCollector {
         var tasks: [TaskRow] = []
         var interrupted: [InterruptedRow] = []
         var readable = true
+        var unverifiedIDs: Set<String> = []
     }
     private var sessions: ClaudeSessions
     private var summary = ClaudeSummary()
@@ -19,10 +20,7 @@ final class ClaudeCollector {
         let configured = environment["TASKPULSE_CLAUDE_HOME"] ?? environment["CLAUDE_CONFIG_DIR"]
         let home = configured.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude")
-        let contextDirectory = environment["TASKPULSE_CLAUDE_CONTEXT_DIR"].map {
-            URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath)
-        } ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("local.taskpulse/claude-context", isDirectory: true)
+        let contextDirectory = AgentPaths(environment).claudeContext
         sessions = ClaudeSessions(home: home, contextDirectory: contextDirectory)
     }
 
@@ -31,15 +29,17 @@ final class ClaudeCollector {
         do {
             current = try sessions.poll(now: now, includingSubagents: includingSubagents, birth: Self.birth(of:))
         } catch {
-            return Result(readable: false)
+            return Result(readable: false, unverifiedIDs: sessions.unverifiedIDs)
         }
-        let list = summary.collect(current, now: now)
+        let unverified = sessions.unverifiedIDs
+        let list = summary.collect(current, now: now, unverifiedIDs: unverified)
         let tasks = list.tasks.map { row in
             var row = row
             row.transcriptURL = sessions.transcriptURL(for: row.threadId)
             return row
         }
-        return Result(tasks: tasks + sessions.subagentRows, interrupted: list.interrupted, readable: true)
+        return Result(tasks: tasks + sessions.subagentRows, interrupted: list.interrupted,
+                      unverifiedIDs: unverified)
     }
 
     /// Kernel start time of a live process, or nil when the PID does not exist.

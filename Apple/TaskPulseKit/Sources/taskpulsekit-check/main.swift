@@ -42,6 +42,22 @@ check("耗时与 Mac 面板同格式", ElapsedFormat.text(startedAt: 0, now: 68.
 check("最后更新时间的说法", ElapsedFormat.ago(2) == "刚刚" && ElapsedFormat.ago(42) == "42 秒前" && ElapsedFormat.ago(130) == "2 分钟前")
 let clock = MacClock(serverTime: 1000, receivedAt: 997)
 check("用服务器时间抵消手机与 Mac 的时钟差", clock.macNow(local: 1007) == 1010)
+let extremeSample = sample.replacingOccurrences(of: "\"startedAt\":800", with: "\"startedAt\":-1e30")
+    .replacingOccurrences(of: "\"serverTime\":1000.5", with: "\"serverTime\":1e30")
+let extremeSnapshot = try JSONDecoder().decode(WireSnapshot.self, from: Data(extremeSample.utf8))
+let extremeClock = MacClock(serverTime: extremeSnapshot.serverTime, receivedAt: 997)
+check("异常任务开始时间不影响同一快照中的正常任务",
+      extremeSnapshot.tasks.map { ElapsedFormat.text(startedAt: $0.startedAt, now: clock.macNow(local: 1007)) } == ["—", "1:50"])
+check("服务器时间越界时不显示错误耗时",
+      ElapsedFormat.text(startedAt: 900, now: extremeClock.macNow(local: 1007)) == "—")
+let invalidIntervals: [TimeInterval] = [.nan, .infinity, -.infinity, Double(Int64.max), Double(Int64.min).nextDown]
+check("无效或越界的时间差不可用，正常负时差仍归零", invalidIntervals.allSatisfy {
+    ElapsedFormat.text(startedAt: 0, now: $0) == "—" && ElapsedFormat.ago($0) == "未知"
+} && ElapsedFormat.ago(-0.5) == "刚刚")
+check("有限时间相减溢出时隐藏耗时",
+      ElapsedFormat.text(startedAt: -.greatestFiniteMagnitude, now: .greatestFiniteMagnitude) == "—")
+check("长耗时的小时数不截断为 32 位",
+      ElapsedFormat.text(startedAt: 0, now: (Double(Int32.max) + 1) * 3600) == "2147483648:00:00")
 let waiting = ActivitySummary("等你确认：运行 touch probe.txt", waiting: true)
 check("等待活动拆成请求运行加命令", waiting.verb == "请求运行" && waiting.detail == "touch probe.txt" && waiting.symbol == "hand.raised.fill")
 let quiet = ActivitySummary("正在生成图像 · 3 分钟无新记录", waiting: false)
@@ -65,6 +81,8 @@ check("SSE：心跳注释不产生事件，CRLF 与多行 data 合并",
 var split = SSEParser()
 let half = Array("event: snapshot\ndata: {}\n\n".utf8)
 check("SSE：跨分片字节拼成完整事件", split.feed(half[..<10]).isEmpty && split.feed(half[10...]) == [.init(name: "snapshot", data: "{}")])
+
+await checkFeed(snapshot)
 
 // MARK: Watch payload
 

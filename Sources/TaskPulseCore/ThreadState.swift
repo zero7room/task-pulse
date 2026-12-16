@@ -55,6 +55,30 @@ public struct Turn {
     }
 
     var waitingForInput: Bool { calls.contains { $0.waitsForInput } }
+
+    func pendingQuestion(waiting: Bool, approval: Bool, now: TimeInterval) -> PendingQuestion? {
+        if let call = calls.last(where: { $0.pendingQuestion != nil }), let q = call.pendingQuestion {
+            return PendingQuestion(
+                id: q.id,
+                kind: q.kind,
+                context: q.context ?? commentary,
+                items: q.items,
+                askedAt: lastEventAt > 0 ? lastEventAt : now,
+                commandPreview: q.commandPreview
+            )
+        }
+        guard waiting else { return nil }
+        if approval, let cmd = calls.last(where: { $0.command != nil })?.command {
+            return PendingQuestion.approval(id: "codex-approval-\(id)", command: cmd, toolName: nil, askedAt: lastEventAt > 0 ? lastEventAt : now)
+        }
+        return PendingQuestion.freeText(
+            id: "codex-input-\(id)",
+            prompt: commentary ?? "Codex 正在等待你的输入或确认",
+            context: nil,
+            askedAt: lastEventAt > 0 ? lastEventAt : now
+        )
+    }
+
     func activity(waiting: Bool, approval: Bool) -> String {
         let running = calls.last { $0.command != nil }
         if waiting {

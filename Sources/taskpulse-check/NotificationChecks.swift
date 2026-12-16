@@ -76,6 +76,7 @@ func checkNotifications() {
     checkCompletedNotifications(scratch)
     checkInterruptedNotifications(scratch)
     checkNotificationTarget()
+    checkNotificationSources()
 }
 
 /// The "可能被遗忘" rule: edge-triggered per (task, reason), sharing the dedup state with "等你确认".
@@ -382,6 +383,51 @@ private func checkInterruptedNotifications(_ scratch: UserDefaults) {
           r1.0.isEmpty
           && r2.0.map(\.identifier) == ["waiting.a", "orphan.a", "completed.c", "interrupted.b"]
           && r3.0.isEmpty && r3.1.count == 0 && r3.1.active.isEmpty)
+}
+
+/// Drive the same store-specific tracker as the app, including a completed task no longer present.
+private func checkNotificationSources() {
+    let id = "shared.a"
+    func task(_ agent: AgentKind, waiting: Bool = false) -> TaskRow {
+        var row = TaskRow(threadId: id, turnId: "t", title: agent.rawValue, hosting: .terminal,
+                          source: "", approvalReadable: true, lastEventAt: 10, cwd: "/sample",
+                          activity: "", waiting: waiting, startedAt: 1, elapsedSeconds: 9)
+        row.agent = agent
+        return row
+    }
+    var tracker = NotificationTracker()
+    func round(_ rows: [TaskRow], lost: [InterruptedRow] = []) -> [PulseNotification] {
+        let snapshot = Snapshot(tasks: rows, interrupted: lost, sessionsReadable: true, daemon: "未使用", collectMs: 0)
+        return tracker.update(snapshot, waitingEnabled: true, orphanEnabled: true, completedEnabled: true, interruptedEnabled: true)
+    }
+    func target(_ note: PulseNotification) -> NotificationTarget? {
+        NotificationRules.target(userInfo: note.userInfo, identifier: note.identifier)
+    }
+    let codex = NotificationTarget(threadId: id, agent: .codex)
+    let claude = NotificationTarget(threadId: id, agent: .claude)
+    _ = round([task(.codex), task(.claude)])
+    let waiting = round([task(.claude, waiting: true), task(.codex, waiting: true)])
+    check("同一线程号的两条等待通知携带各自来源，保持原系统标识",
+          waiting.compactMap(target) == [claude, codex] && waiting.allSatisfy { $0.identifier == "waiting." + id })
+    var remaining = task(.claude, waiting: true)
+    remaining.orphanReasons = ["启动方已退出"]
+    let notes = round([remaining])
+    check("遗忘与已完成通知按产生事件的来源定位，不误开同号的其他任务",
+          notes.map(\.kind) == [.orphan, .completed] && notes.compactMap(target) == [claude, codex]
+          && codex.resolve(in: [remaining]) == nil)
+    var lost = InterruptedRow(threadId: "agy-desktop/a.b", turnId: "t", title: "任务")
+    lost.agent = .agy
+    let interrupted = round([remaining], lost: [lost])
+    check("中断通知保留来源与带点号、斜杠的任务标识",
+          interrupted.compactMap(target) == [NotificationTarget(threadId: lost.id, agent: .agy)])
+    let key = NotificationRules.agentKey
+    let legacy = NotificationRules.target(userInfo: [:], identifier: "completed." + id)
+    check("兼容无来源旧通知，未知或格式错误的来源不能冒充旧通知",
+          legacy == NotificationTarget(threadId: id, agent: nil)
+          && legacy?.resolve(in: [remaining]) == remaining
+          && legacy?.resolve(in: [remaining, task(.codex)]) == nil
+          && NotificationRules.target(userInfo: [key: "other"], identifier: "waiting." + id) == nil
+          && NotificationRules.target(userInfo: [key: 1], identifier: "waiting." + id) == nil)
 }
 
 /// 013: click-to-focus target threadId extraction from `userInfo` and notification identifiers.

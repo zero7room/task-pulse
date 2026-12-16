@@ -8,26 +8,36 @@ package struct Snapshot: Encodable, Equatable {
     package let collectMs: Double
     /// `~/.claude/sessions` could be listed (a missing directory counts as readable and empty). Added by 003.
     package let claudeReadable: Bool
-    package let agyReadable: Bool
+    /// The two stores fail independently. Only their combined status leaves this Mac.
+    package let unreadableAGYClients: Set<AGYSessions.Client>
+    package var agyReadable: Bool { unreadableAGYClients.isEmpty }
+    /// Notification deduplication only. These IDs are neither tasks nor wire data.
+    package let codexGaps: [String: CodexSessions.Gap]
+    package let unverifiedClaudeIDs: Set<String>
     /// Rows that count as running. Reopened turns (004) stay in `tasks` but are left out here.
     package var countedTasks: [TaskRow] { tasks.filter(TaskManagement.isCounted) }
     package var count: Int? { sessionsReadable && claudeReadable && agyReadable ? countedTasks.count : nil }
 
     package init(tasks: [TaskRow], interrupted: [InterruptedRow], sessionsReadable: Bool, daemon: String, collectMs: Double,
-                 claudeReadable: Bool = true, agyReadable: Bool = true) {
+                 claudeReadable: Bool = true, agyReadable: Bool = true, unverifiedClaudeIDs: Set<String> = [],
+                 unreadableAGYClients: Set<AGYSessions.Client>? = nil,
+                 codexGaps: [String: CodexSessions.Gap] = [:]) {
+        self.codexGaps = codexGaps
         self.tasks = tasks
         self.interrupted = interrupted
         self.sessionsReadable = sessionsReadable
         self.daemon = daemon
         self.collectMs = collectMs
         self.claudeReadable = claudeReadable
-        self.agyReadable = agyReadable
+        self.unreadableAGYClients = unreadableAGYClients ?? (agyReadable ? [] : Set(AGYSessions.Client.allCases))
+        self.unverifiedClaudeIDs = unverifiedClaudeIDs
     }
 
     package static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.tasks == rhs.tasks && lhs.interrupted == rhs.interrupted
             && lhs.sessionsReadable == rhs.sessionsReadable && lhs.daemon == rhs.daemon
-            && lhs.claudeReadable == rhs.claudeReadable && lhs.agyReadable == rhs.agyReadable
+            && lhs.claudeReadable == rhs.claudeReadable && lhs.unreadableAGYClients == rhs.unreadableAGYClients
+            && lhs.unverifiedClaudeIDs == rhs.unverifiedClaudeIDs && lhs.codexGaps == rhs.codexGaps
     }
 
     /// The paired devices and system notifications use the main session inventory.
@@ -35,7 +45,8 @@ package struct Snapshot: Encodable, Equatable {
         guard tasks.contains(where: \.isSubagent) else { return self }
         return Self(tasks: tasks.filter { !$0.isSubagent }, interrupted: interrupted, sessionsReadable: sessionsReadable,
                     daemon: daemon, collectMs: collectMs, claudeReadable: claudeReadable,
-                    agyReadable: agyReadable)
+                    unverifiedClaudeIDs: unverifiedClaudeIDs, unreadableAGYClients: unreadableAGYClients,
+                    codexGaps: codexGaps)
     }
 
     package var approvalNotes: [String] {

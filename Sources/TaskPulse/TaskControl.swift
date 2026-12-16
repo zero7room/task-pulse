@@ -59,10 +59,9 @@ final class TaskController {
 
     init(collector: Collector, environment: [String: String] = ProcessInfo.processInfo.environment) {
         self.collector = collector
-        let home = environment["TASKPULSE_CODEX_HOME"].map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
-        daemon = DaemonClient(path: environment["TASKPULSE_DAEMON_SOCK"] ??
-                              home.appendingPathComponent("app-server-control/app-server-control.sock").path)
+        let paths = AgentPaths(environment)
+        let home = paths.codex
+        daemon = DaemonClient(path: paths.socket)
         locks = home.appendingPathComponent("thread-writer-locks").resolvingSymlinksInPath().standardizedFileURL.path + "/"
         log = environment["TASKPULSE_ACTION_LOG"].map { URL(fileURLWithPath: $0) }
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/TaskPulse/actions.log")
@@ -78,6 +77,8 @@ final class TaskController {
                 : .failure(Refusal("这项子代理的状态已更新"))
         } else if control == .reveal {
             outcome = reveal(row)
+        } else if collector.currentTarget(control, on: row) == nil {
+            outcome = .failure(Refusal("任务信息已过期，请等面板刷新后再试"))
         } else if row.agent == .codex && row.hosting == .daemon {
             let clean = control == .terminate
             outcome = daemon.stop(threadId: row.threadId, turnId: row.turnId, cleanBackground: clean).map { .failure(Refusal($0)) }
@@ -114,13 +115,18 @@ final class TaskController {
 
     private func signal(_ control: TaskControl, _ row: TaskRow) -> Result<String, Refusal> {
         let target: LiveProcess
-        switch verify(row) {
+        switch verify(control, row) {
         case .success(let process): target = process
         case .failure(let refusal): return .failure(refusal)
         }
         // Commands the task started; they would outlive a killed host (verified for exec and TUI).
         let family = LiveProcess.descendants(of: target)
+        // Enumerating the process tree can span a refresh. Do not act on a replacement.
+        guard collector.confirmsTarget(control, on: row), target.isAlive else {
+            return .failure(Refusal("任务信息已过期，请等面板刷新后再试"))
+        }
         var detail: String
+        var exited = true
         // codex exec handles SIGINT: records turn_aborted, stops its commands and exits.
         let graceful = row.agent == .codex && row.hosting == .exec
         if control == .interrupt {
@@ -134,22 +140,22 @@ final class TaskController {
             if graceful {
                 target.send(SIGINT)
                 if target.waitForExit(seconds: 10) { detail = "codex exec 记录了中断并退出" }
-                else { detail = forceEnd(target) }
+                else { (exited, detail) = forceEnd(target) }
             } else {
-                detail = forceEnd(target)
+                (exited, detail) = forceEnd(target)
             }
         }
         let leftovers = Self.clean(family)
         if leftovers.cleaned > 0 { detail += "；另结束了 \(leftovers.cleaned) 个遗留的子进程" }
         if leftovers.surviving > 0 { detail += "；仍有 \(leftovers.surviving) 个子进程未能结束" }
-        return .success(detail)
+        return exited ? .success(detail) : .failure(Refusal(detail))
     }
 
-    private func forceEnd(_ target: LiveProcess) -> String {
+    private func forceEnd(_ target: LiveProcess) -> (exited: Bool, detail: String) {
         target.send(SIGTERM)
-        if target.waitForExit(seconds: 5) { return "进程已退出" }
+        if target.waitForExit(seconds: 5) { return (true, "进程已退出") }
         target.send(SIGKILL)
-        return target.waitForExit(seconds: 2) ? "进程 5 秒内未响应结束请求，已强制结束" : "进程未能结束"
+        return target.waitForExit(seconds: 2) ? (true, "进程 5 秒内未响应结束请求，已强制结束") : (false, "进程未能结束")
     }
 
     /// SIGTERM, then SIGKILL, descendants that are still the same processes.
@@ -165,12 +171,12 @@ final class TaskController {
     }
 
     /// The safety rules (TaskManagement.signalRefusal). Any failure refuses the action.
-    func verify(_ row: TaskRow) -> Result<LiveProcess, Refusal> {
+    private func verify(_ control: TaskControl, _ row: TaskRow) -> Result<LiveProcess, Refusal> {
         let live = row.pid.flatMap { LiveProcess(pid: $0) }
         let check = live.map { ProcessCheck(pid: $0.pid, startedAt: $0.startedAt, uid: $0.uid, executable: $0.executable,
                                             arguments: $0.arguments,
                                             holdsThreadLock: row.agent == .codex && $0.holdsLock(locks + row.threadId + ".lock")) }
-        let recorded = collector.host(of: row.threadId)
+        let recorded = collector.currentTarget(control, on: row)?.host
         if let reason = TaskManagement.signalRefusal(row, recorded: recorded, live: check, uid: getuid(), ownPID: getpid()) {
             return .failure(Refusal(reason))
         }

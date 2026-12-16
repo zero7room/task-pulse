@@ -70,6 +70,10 @@ func checkReadme() throws {
     check("README 不写费用和限额", !text.contains("费用") && !text.contains("限额"))
 
     let panel = section("### 任务面板和本机性能")
+    let quotas = section("### 供应商额度")
+    check("README 写明供应商额度入口、数据源、刷新边界和过期处理",
+          has(quotas, ["额度已用", "按 U", "Codex", "Claude Code", "agy usage --json", "shareUsageWithCLI",
+                       "联网更新默认关闭", "停止轮询", "隐藏旧比例", "暂无数据"]))
     check("README 说明任务面板实时搜索（/、⌘F）、「仅看需关注」筛选与 Esc 逐层返回",
           has(panel, ["实时搜索", "仅看需关注", "/", "⌘F", "Esc", "清空筛选", "不影响菜单栏"]))
     check("README 说明详情卡片实时显示最近记录时间与可复制的会话标识",

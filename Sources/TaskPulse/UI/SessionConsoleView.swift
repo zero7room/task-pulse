@@ -16,7 +16,7 @@ final class ConsoleFileEvents {
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { close(fd); return nil }
         let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd,
-            eventMask: [.write, .extend, .delete, .rename, .revoke], queue: .global(qos: .utility))
+            eventMask: [.write, .extend, .attrib, .delete, .rename, .revoke], queue: .global(qos: .utility))
         let (stream, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         self.source = source
         changes = stream
@@ -29,6 +29,9 @@ final class ConsoleFileEvents {
         source.resume()
         signal.yield(())
     }
+
+    // Coalesce an unstable read with any new writes under the same throttle.
+    func retry() { continuation.yield(()) }
 
     func stop() {
         source.cancel()
@@ -73,26 +76,72 @@ private actor ConsoleReader {
     }
 }
 
+enum ConsoleStatus: Equatable {
+    case readingLog, listening, reconnecting, noLog
+    case readingScreen, screen(String), stopped(String)
+
+    var live: Bool {
+        switch self {
+        case .listening, .screen: return true
+        default: return false
+        }
+    }
+
+    func badge(picker: Bool, history: Bool) -> String {
+        switch self {
+        case .reconnecting: return history ? "只读 · 历史记录 · 重连中" : "只读 · 重连中"
+        case .stopped: return "只读 · 已停止"
+        case .noLog: return "只读 · 暂无记录"
+        default: return picker ? "只读" : "会话记录 · 只读"
+        }
+    }
+
+    var screenText: String? {
+        guard case .screen(let text) = self, !text.allSatisfy(\.isWhitespace) else { return nil }
+        return text
+    }
+
+    var message: String {
+        switch self {
+        case .readingLog: return "正在读取会话记录…"
+        case .listening: return "等待新的输入或输出…"
+        case .reconnecting: return "会话记录暂时不可读，正在重连…"
+        case .noLog: return "暂时没有可读取的会话输出。当前活动如下。"
+        case .readingScreen: return "正在读取所选终端的可见画面…"
+        case .screen: return screenText ?? "终端画面为空"
+        case .stopped(let reason): return reason
+        }
+    }
+
+    mutating func receive(_ frame: TerminalScreenTarget.Frame) {
+        if let note = frame.message, !note.allSatisfy(\.isWhitespace) { self = .stopped(note) }
+        else if let text = frame.text { self = .screen(text) }
+    }
+
+    mutating func finishScreen() {
+        if case .stopped = self { return }
+        self = .stopped("原终端已停止更新，可切换回会话记录。")
+    }
+}
+
 struct SessionConsoleView: View {
     let row: TaskRow
     let exclusiveHost: Bool
     let back: () -> Void
     @State private var lines: [ConsoleLine] = []
-    @State private var message = "正在读取会话记录…"
+    @State private var status = ConsoleStatus.readingLog
     @State private var following = true
     @State private var target: TerminalScreenTarget?
     @State private var original = false
-    @State private var screen = ""
     @State private var copied = false
     @State private var filter = ConsoleFilter()
     private struct Source: Hashable { let url: URL?; let original: Bool; let exclusive: Bool; let birth: TimeInterval? }
-    @State private var sourceName = "会话记录"
     @Environment(\.panelLive) private var live
 
     private var visibleLines: [ConsoleLine] { filter.apply(to: lines) }
 
     private var hasCopyableOutput: Bool {
-        original ? !screen.isEmpty : !visibleLines.isEmpty
+        original ? status.screenText != nil : !visibleLines.isEmpty
     }
 
     var body: some View {
@@ -110,9 +159,9 @@ struct SessionConsoleView: View {
                 // Live indicator pill
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(original || following ? Theme.jade : Theme.amber)
+                        .fill(status.live && (original || following) ? Theme.jade : Theme.amber)
                         .frame(width: 5.5, height: 5.5)
-                    Text(verbatim: picker ? "只读" : "\(sourceName) · 只读")
+                    Text(verbatim: status.badge(picker: picker, history: !lines.isEmpty))
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(Theme.secondary)
                 }
@@ -140,6 +189,7 @@ struct SessionConsoleView: View {
             .font(.system(size: 12))
             .padding(.leading, 12).padding(.trailing, 16)
             .frame(height: 44)
+            .background(Theme.rail)
             Hairline()
             if !original {
                 filterBar
@@ -150,7 +200,7 @@ struct SessionConsoleView: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 6) {
                             if original {
-                                Text(verbatim: screen.isEmpty ? message : screen).textSelection(.enabled)
+                                Text(verbatim: status.message).textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .lineSpacing(3)
                             } else if lines.isEmpty {
@@ -159,7 +209,7 @@ struct SessionConsoleView: View {
                                         if live && row.transcriptURL != nil {
                                             ProgressView().controlSize(.mini).scaleEffect(0.8)
                                         }
-                                        Text(verbatim: message).foregroundStyle(Theme.secondary)
+                                        Text(verbatim: status.message).foregroundStyle(Theme.secondary)
                                     }
                                     if row.transcriptURL == nil {
                                         Text(verbatim: row.activity).foregroundStyle(Theme.ink)
@@ -179,7 +229,7 @@ struct SessionConsoleView: View {
                         .padding(16)
                     }
                     .font(.system(size: 12, design: .monospaced))
-                    .background(Color.black.opacity(0.42))
+                    .background(Theme.ground)
                     .modifier(FollowTail(following: $following))
                     .onChange(of: visibleLines.last?.id) { _, _ in if following { proxy.scrollTo("bottom", anchor: .bottom) } }
                     .onChange(of: following) { _, value in
@@ -214,11 +264,13 @@ struct SessionConsoleView: View {
                 return
             }
             if original { original = false; return }
-            sourceName = "会话记录"
-            let reader = ConsoleReader()
             if let url = row.transcriptURL {
-                await followLog(url, reader: reader)
-            } else { message = "暂时没有可读取的会话输出。当前活动如下。" }
+                status = .readingLog
+                await Self.followLog(url, agent: row.agent) { next, state in
+                    if let next, next != lines { lines = next }
+                    status = state
+                }
+            } else { status = .noLog }
         }
     }
 
@@ -310,7 +362,7 @@ struct SessionConsoleView: View {
         .padding(.leading, 12)
         .padding(.trailing, 16)
         .frame(height: 32)
-        .background(Color.black.opacity(0.24))
+        .background(Theme.surface)
     }
 
     private var emptyMatchView: some View {
@@ -332,6 +384,7 @@ struct SessionConsoleView: View {
     private func copyOutput() {
         let text: String
         if original {
+            guard let screen = status.screenText else { return }
             text = screen
         } else {
             text = visibleLines.map { "[\(label($0.kind))] \($0.text)" }.joined(separator: "\n")
@@ -344,9 +397,7 @@ struct SessionConsoleView: View {
     }
 
     private func followScreen(_ target: TerminalScreenTarget) async {
-        screen = ""
-        message = "正在读取所选终端的可见画面…"
-        sourceName = "原终端"
+        status = .readingScreen
         do {
             let feed = try TerminalScreenFeed(target: target)
             defer { feed.stop() }
@@ -354,12 +405,12 @@ struct SessionConsoleView: View {
                 for try await line in feed.output.bytes.lines {
                     guard !Task.isCancelled else { return }
                     let frame = try JSONDecoder().decode(TerminalScreenTarget.Frame.self, from: Data(line.utf8))
-                    if let text = frame.text { screen = text; message = "终端画面为空" }
-                    if let note = frame.message { screen = ""; message = note }
+                    status.receive(frame)
                 }
+                if !Task.isCancelled { status.finishScreen() }
             } onCancel: { feed.stop() }
         } catch {
-            if !Task.isCancelled { screen = ""; message = "原终端暂时不可读，可切换回会话记录。" }
+            if !Task.isCancelled { status = .stopped("原终端暂时不可读，可切换回会话记录。") }
         }
     }
 
@@ -370,22 +421,28 @@ struct SessionConsoleView: View {
         switch kind { case .input: return Theme.jade; case .command: return Theme.amber; case .reply: return Theme.mist; default: return Theme.secondary }
     }
 
-    private func followLog(_ url: URL, reader: ConsoleReader) async {
-        sourceName = "会话记录"
+    // A nil update preserves history. An empty array means a successful read of an empty log.
+    static func followLog(_ url: URL, agent: AgentKind, update: ([ConsoleLine]?, ConsoleStatus) -> Void) async {
+        let reader = ConsoleReader()
         while !Task.isCancelled {
             if let events = ConsoleFileEvents(url) {
                 defer { events.stop() }
                 for await _ in events.changes {
                     guard !Task.isCancelled else { return }
                     do {
-                        let next = try await reader.update(url, agent: row.agent)
+                        let next = try await reader.update(url, agent: agent)
                         guard !Task.isCancelled else { return }
-                        if next != lines { lines = next }
-                        message = "等待新的输入或输出…"
-                    } catch { message = "会话记录暂时不可读"; break }
+                        update(next, .listening)
+                    } catch let error as POSIXError where agent == .agy && error.code == .EAGAIN {
+                        events.retry()
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        update(nil, .reconnecting)
+                        break
+                    }
                     do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
                 }
-            } else { message = "等待会话记录可读…" }
+            } else { update(nil, .reconnecting) }
             do { try await Task.sleep(for: .seconds(1)) } catch { return }
         }
     }
@@ -505,11 +562,11 @@ private struct JumpToBottomButton: View {
                 Text(verbatim: "回到底部")
                     .font(.system(size: 11, weight: .semibold))
             }
-            .foregroundStyle(Theme.jade)
+            .foregroundStyle(Theme.selectionInk)
             .padding(.horizontal, 11)
             .padding(.vertical, 6)
-            .background(Capsule().fill(Color(red: 0.08, green: 0.09, blue: 0.11).opacity(hovering ? 0.98 : 0.92)))
-            .overlay(Capsule().strokeBorder(Theme.jade.opacity(hovering ? 0.55 : 0.35), lineWidth: 1))
+            .background(Capsule().fill(Theme.surfaceSelected.opacity(hovering ? 1 : 0.94)))
+            .overlay(Capsule().strokeBorder(Theme.selectionBorder.opacity(hovering ? 0.9 : 0.65), lineWidth: 1))
             .shadow(color: Color.black.opacity(0.45), radius: 8, y: 3)
         }
         .buttonStyle(TactileButtonStyle())

@@ -1,5 +1,58 @@
 import Foundation
 
+/// The operation the user saw must still target this turn on this host after a refresh.
+/// Titles, activity and elapsed time can all change while a confirmation is open.
+package struct TaskActionTarget: Equatable {
+    package let threadId: String
+    private let agent: AgentKind
+    private let turnId: String
+    private let codexTurnStart: TimeInterval?
+    private let hosting: Hosting
+    private let pid: Int32?
+    private let hostStartedAt: TimeInterval?
+    private let isSubagent: Bool
+
+    package init(_ row: TaskRow) {
+        threadId = row.threadId
+        agent = row.agent
+        turnId = row.turnId
+        // Codex records started_at. Claude can instead fall back to a changing file mtime.
+        codexTurnStart = row.agent == .codex ? row.startedAt : nil
+        hosting = row.hosting
+        pid = row.pid
+        hostStartedAt = row.hostStartedAt
+        isSubagent = row.isSubagent
+    }
+
+    package var host: (pid: Int32, startedAt: TimeInterval)? {
+        guard let pid, let hostStartedAt else { return nil }
+        return (pid, hostStartedAt)
+    }
+}
+
+/// Only the latest published inventory can authorize interrupt or terminate. The panel
+/// selects by thread ID, so a collision (even across agents) is not a unique target.
+package struct TaskActionTargets {
+    private let entries: [String: (target: TaskActionTarget, controls: [TaskControl])]
+
+    package init(_ rows: [TaskRow]) {
+        entries = Dictionary(grouping: rows, by: \.threadId).compactMapValues { group in
+            guard group.count == 1, let row = group.first, !row.isSubagent else { return nil }
+            return (TaskActionTarget(row), row.controls)
+        }
+    }
+
+    package func current(_ control: TaskControl, on row: TaskRow) -> TaskActionTarget? {
+        guard control == .terminate || control == .interrupt,
+              let entry = entries[row.threadId], entry.target == TaskActionTarget(row),
+              entry.controls.contains(control), row.controls.contains(control),
+              TaskManagement.controls(row).contains(control) else { return nil }
+        // The daemon receives a thread and turn, never a signal to its shared process.
+        if row.agent == .codex && row.hosting == .daemon { return entry.target }
+        return entry.target.host == nil ? nil : entry.target
+    }
+}
+
 /// What the collector knows about the process hosting a task (004). Every field is evidence
 /// read from the kernel at collection time; nil means "not known", never "no".
 public struct HostFacts: Equatable {
@@ -96,7 +149,8 @@ public struct TaskManagement {
                 firstHost[key] = (first, now)
                 takenOver = first != pid
             }
-            row.orphanReasons = Self.orphanReasons(row, facts: facts[row.threadId], takenOver: takenOver, now: now)
+            (row.orphanReasons, row.timedOrphanReason) = Self.assess(row, facts: facts[row.threadId],
+                                                                   takenOver: takenOver, now: now)
             row.controls = Self.controls(row)
             return row
         }
@@ -106,6 +160,11 @@ public struct TaskManagement {
     /// Reasons, strongest evidence first. Empty means healthy.
     public static func orphanReasons(_ row: TaskRow, facts: HostFacts?, takenOver: Bool = false,
                                      now: TimeInterval) -> [String] {
+        assess(row, facts: facts, takenOver: takenOver, now: now).reasons
+    }
+
+    private static func assess(_ row: TaskRow, facts: HostFacts?, takenOver: Bool,
+                               now: TimeInterval) -> (reasons: [String], timed: String?) {
         var reasons = [String]()
         let facts = facts ?? HostFacts()
         let privateHost = row.agent == .claude || row.hosting == .exec || row.hosting == .terminal
@@ -123,13 +182,18 @@ public struct TaskManagement {
         if row.agent == .codex, row.hosting == .daemon, facts.terminalAttached == false {
             reasons.append("没有找到这个目录的 Codex 终端，窗口已关闭，任务仍在后台守护进程里运行")
         }
-        let quiet = now - row.lastEventAt
-        if row.waiting, quiet >= waitingLimit {
-            reasons.append("等你确认已 \(durationText(minutes: Int(quiet / 60)))")
-        } else if row.observesActivity, !row.waiting, quiet >= quietLimit {
-            reasons.append("\(durationText(minutes: Int(quiet / 60)))没有新记录")
+        guard row.observesActivity || row.agent != .claude,
+              let quiet = SessionTime.elapsed(since: row.lastEventAt, now: now) else { return (reasons, nil) }
+        let timed: String
+        if row.waiting, TimeInterval(quiet) >= waitingLimit {
+            timed = "等你确认已 \(durationText(minutes: quiet / 60))"
+        } else if row.observesActivity, !row.waiting, TimeInterval(quiet) >= quietLimit {
+            timed = "\(durationText(minutes: quiet / 60))没有新记录"
+        } else {
+            return (reasons, nil)
         }
-        return reasons
+        reasons.append(timed)
+        return (reasons, timed)
     }
 
     /// Controls by host. Shared hosts (desktop app-server, app-server daemon) are never signalled.
@@ -183,8 +247,10 @@ extension TaskManagement {
         guard let recorded, recorded.pid == pid else { return "任务信息已过期，请等面板刷新后再试" }
         guard let live, live.pid == pid else { return "进程已经退出" }
         guard live.uid == uid else { return "不是当前用户的进程" }
-        guard live.startedAt == recorded.startedAt else { return "进程号已被其他进程复用" }
-        if Hosting.fromExecutable(live.executable) != nil || live.arguments.contains("app-server") {
+        guard recorded.startedAt.isFinite, row.hostStartedAt == recorded.startedAt,
+              live.startedAt == recorded.startedAt else { return "进程号已被其他进程复用" }
+        if (row.agent == .codex && (row.hosting == .client || row.hosting == .daemon))
+            || Hosting.fromExecutable(live.executable) != nil || live.arguments.contains("app-server") {
             return "这是共享的 Codex 宿主进程，结束它会影响其他对话"
         }
         let name = (live.executable as NSString).lastPathComponent.lowercased()
