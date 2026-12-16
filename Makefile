@@ -1,4 +1,4 @@
-.PHONY: check app run install snapshot lint kit-check lan-check lan-e2e
+.PHONY: check app run install snapshot lint kit-check lan-check lan-e2e clean
 
 APP_BUNDLE ?= build/TaskPulse.app
 
@@ -44,3 +44,6 @@ install: app
 snapshot:
 	@swift build --product TaskPulse >&2
 	@.build/debug/TaskPulse --snapshot
+
+clean:
+	rm -rf .build Apple/TaskPulseKit/.build build

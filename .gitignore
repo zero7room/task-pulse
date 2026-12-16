@@ -3,4 +3,9 @@
 .swiftpm/
 /build/
 /Apple/TaskPulseMobile.xcodeproj/
+/Apple/TaskPulseKit/.build/
 xcuserdata/
+*.xcworkspace/
+*.swp
+*~
+.env
